@@ -12,3 +12,5 @@ from app.models.meeting_action_item import MeetingActionItem
 from app.models.meeting_blocker import MeetingBlocker
 from app.models.meeting_risk import MeetingRisk
 from app.models.engineering_insight import EngineeringInsight
+from app.models.conversation import Conversation
+from app.models.chat_message import ChatMessage
