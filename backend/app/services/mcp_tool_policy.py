@@ -28,3 +28,35 @@ def requires_owner_id(tool_name: str) -> bool:
 
 def requires_confirmation(tool_name: str) -> bool:
     return tool_name in CONFIRMATION_REQUIRED_TOOLS
+
+
+def prepare_tool_arguments(
+    tool_name: str,
+    arguments: dict,
+    authenticated_user_id: int,
+) -> dict:
+
+    prepared_arguments = arguments.copy()
+
+    if requires_owner_id(tool_name):
+
+        prepared_arguments["owner_id"] = authenticated_user_id
+
+    return prepared_arguments
+
+
+def validate_tool_confirmation(
+    tool_name: str,
+    user_confirmed: bool,
+) -> None:
+
+    if (
+        requires_confirmation(tool_name)
+        and not user_confirmed
+    ):
+        raise PermissionError(
+            f"Explicit user confirmation is required "
+            f"to execute {tool_name}."
+        )
+
+

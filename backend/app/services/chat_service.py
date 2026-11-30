@@ -191,3 +191,32 @@ def build_llm_messages(
 
     return messages
 
+
+def persist_llm_messages(
+    db: Session,
+    conversation_id: int,
+    messages: list[dict],
+) -> None:
+
+    for message in messages:
+
+        role = message.get("role")
+
+        if role not in {"assistant", "tool"}:
+            continue
+
+        tool_calls = message.get("tool_calls")
+        tool_call_id = message.get("tool_call_id")
+        tool_name = message.get("name")
+
+        save_chat_message(
+            db=db,
+            conversation_id=conversation_id,
+            role=role,
+            content=message.get("content"),
+            tool_calls=tool_calls,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+        )
+
+
