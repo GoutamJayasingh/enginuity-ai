@@ -36,6 +36,8 @@ from app.api.engineering_insights import (
     router as engineering_insights_router
 )
 
+from app.api.chat import router as chat_router
+
 app = FastAPI()
 
 app.include_router(auth_router)
@@ -67,3 +69,5 @@ app.include_router(meeting_risk_router)
 app.include_router(meeting_intelligence_router)
 
 app.include_router(meeting_analysis_router)
+
+app.include_router(chat_router)
