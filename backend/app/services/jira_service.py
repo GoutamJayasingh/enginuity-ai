@@ -269,3 +269,51 @@ def get_jira_sprint_issues(
         "issues": issues,
         "is_last": data.get("isLast"),
     }
+
+
+def get_jira_boards(
+    project_key: str,
+    max_results: int = 50,
+):
+    base_url = os.getenv("JIRA_BASE_URL")
+    email = os.getenv("JIRA_EMAIL")
+    api_token = os.getenv("JIRA_API_TOKEN")
+
+    if not all([base_url, email, api_token]):
+        raise ValueError(
+            "Jira credentials are not configured."
+        )
+
+    response = requests.get(
+        f"{base_url}/rest/agile/1.0/board",
+        auth=(email, api_token),
+        headers={
+            "Accept": "application/json"
+        },
+        params={
+            "projectKeyOrId": project_key,
+            "maxResults": max_results,
+        },
+        timeout=15,
+    )
+
+    response.raise_for_status()
+
+    data = response.json()
+
+    boards = []
+
+    for board in data.get("values", []):
+        boards.append({
+            "id": board.get("id"),
+            "name": board.get("name"),
+            "type": board.get("type"),
+            "location": board.get("location"),
+        })
+
+    return {
+        "project_key": project_key,
+        "total": data.get("total", len(boards)),
+        "boards": boards,
+        "is_last": data.get("isLast"),
+    }

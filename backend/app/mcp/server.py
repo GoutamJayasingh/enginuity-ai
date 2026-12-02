@@ -16,6 +16,7 @@ from app.services.github_service import get_pull_request_analytics
 from app.services.jira_service import (
     get_jira_projects,
     get_jira_issues,
+    get_jira_boards,
     get_jira_sprints,
     get_jira_sprint_issues,
 )
@@ -808,6 +809,35 @@ def get_jira_sprints_mcp(
             "success": False,
             "message": str(error),
         }
+
+
+@server.tool()
+def get_jira_boards_mcp(
+    project_key: str,
+    max_results: int = 50,
+) -> dict:
+    """Retrieve Jira boards associated with a project key."""
+
+    try:
+        result = get_jira_boards(
+            project_key=project_key,
+            max_results=max_results,
+        )
+
+        return {
+            "success": True,
+            "project_key": result["project_key"],
+            "total_boards": result["total"],
+            "boards": result["boards"],
+            "is_last": result["is_last"],
+        }
+
+    except Exception as error:
+        return {
+            "success": False,
+            "message": str(error),
+        }
+
 
 @server.tool()
 def get_jira_sprint_issues_mcp(
