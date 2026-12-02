@@ -838,7 +838,6 @@ def get_jira_boards_mcp(
             "message": str(error),
         }
 
-
 @server.tool()
 def get_jira_sprint_issues_mcp(
     sprint_id: int,
