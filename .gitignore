@@ -219,3 +219,6 @@ __marimo__/
 
 credentials/
 token.json
+
+# ChromaDB persistent vector database
+/backend/chroma_data/
