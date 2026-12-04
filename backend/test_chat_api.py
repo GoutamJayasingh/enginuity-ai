@@ -493,3 +493,142 @@ def test_chat_blocks_unconfirmed_calendar_mutation(
             "for this operation."
         )
     }
+
+
+def test_chat_retrieves_project_context(
+    client,
+    db_session,
+    test_user,
+    monkeypatch,
+):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from app.models.project import Project
+
+    # Create a project owned by the authenticated user.
+    project = Project(
+        name="RAG Test Project",
+        description="Testing RAG integration",
+        owner_id=test_user.id,
+    )
+
+    db_session.add(project)
+    db_session.commit()
+    db_session.refresh(project)
+
+    # Mock MCP connection.
+    @asynccontextmanager
+    async def mock_mcp_connection(server_params):
+        yield SimpleNamespace()
+
+    async def mock_discover_tools(session):
+        return []
+
+    # Track retrieval arguments.
+    retrieval_calls = []
+
+    def mock_retrieve_context(
+        query,
+        project_id,
+        owner_id,
+        db,
+        n_results=5,
+    ):
+        retrieval_calls.append({
+            "query": query,
+            "project_id": project_id,
+            "owner_id": owner_id,
+            "n_results": n_results,
+        })
+
+        return [
+            {
+                "document": (
+                    "Authentication endpoint failure "
+                    "is blocking integration testing."
+                ),
+                "metadata": {
+                    "title": "Sprint Planning Meeting",
+                    "meeting_note_id": 1,
+                },
+                "distance": 0.35,
+            }
+        ]
+
+    async def mock_run_tool_call_loop(
+        messages,
+        tools,
+        session,
+        authenticated_user_id,
+    ):
+        # Verify retrieved context reached the LLM.
+        assert (
+            "Authentication endpoint failure"
+            in messages[0]["content"]
+        )
+
+        assert authenticated_user_id == test_user.id
+
+        assistant_message = SimpleNamespace(
+            content="Authentication is blocking integration testing."
+        )
+
+        updated_messages = messages + [
+            {
+                "role": "assistant",
+                "content": assistant_message.content,
+            }
+        ]
+
+        return assistant_message, updated_messages
+
+    monkeypatch.setattr(
+        chat_api,
+        "connect_to_mcp_server",
+        mock_mcp_connection,
+    )
+
+    monkeypatch.setattr(
+        chat_api,
+        "discover_mcp_tools",
+        mock_discover_tools,
+    )
+
+    monkeypatch.setattr(
+        chat_api,
+        "retrieve_relevant_meeting_notes",
+        mock_retrieve_context,
+    )
+
+    monkeypatch.setattr(
+        chat_api,
+        "run_tool_call_loop",
+        mock_run_tool_call_loop,
+    )
+
+    # Send a project-specific chat request.
+    response = client.post(
+        "/chat",
+        json={
+            "message": "What is blocking integration testing?",
+            "project_id": project.id,
+        },
+    )
+
+    # Verify the API response.
+    assert response.status_code == 200
+
+    assert response.json()["content"] == (
+        "Authentication is blocking integration testing."
+    )
+
+    # Verify retrieval used the correct identity and project.
+    assert len(retrieval_calls) == 1
+
+    assert retrieval_calls[0] == {
+        "query": "What is blocking integration testing?",
+        "project_id": project.id,
+        "owner_id": test_user.id,
+        "n_results": 5,
+    }

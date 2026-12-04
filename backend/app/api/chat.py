@@ -40,6 +40,9 @@ from app.services.tool_call_orchestrator import (
     run_tool_call_loop,
 )
 
+from app.services.retrieval_service import (
+    retrieve_relevant_meeting_notes,
+)
 
 router = APIRouter(
     prefix="/chat",
@@ -97,9 +100,23 @@ async def chat(
             conversation_id=conversation.id,
         )
 
-        # Step 4: Prepare messages for Groq
+        # Step 4: Retrieve relevant meeting-note context
+        retrieved_context = []
+
+        if conversation.project_id is not None:
+
+            retrieved_context = retrieve_relevant_meeting_notes(
+                query=request.message,
+                project_id=conversation.project_id,
+                owner_id=current_user.id,
+                db=db,
+                n_results=5,
+            )
+
+        # Step 5: Prepare messages for Groq
         llm_messages = build_llm_messages(
-            conversation_history
+            conversation_history=conversation_history,
+            retrieved_context=retrieved_context,
         )
 
         # Remember where the current interaction begins.

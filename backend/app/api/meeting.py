@@ -31,6 +31,7 @@ def create_meeting(
         title=title,
         content=content,
         project_id=project_id,
+        owner_id=current_user.id,
         db=db
     )
 
