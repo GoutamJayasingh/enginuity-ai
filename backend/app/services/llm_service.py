@@ -7,6 +7,7 @@ from app.core.llm_config import get_async_groq_client
 async def generate_llm_response(
     messages: list[dict],
     tools: list[dict] | None = None,
+    response_format: dict | None = None,
 ):
 
     client = get_async_groq_client()
@@ -23,6 +24,9 @@ async def generate_llm_response(
     if tools:
         request_parameters["tools"] = tools
         request_parameters["tool_choice"] = "auto"
+
+    if response_format:
+        request_parameters["response_format"] = response_format
 
     response = await client.chat.completions.create(
         **request_parameters
