@@ -16,6 +16,8 @@ class EnginuityState(TypedDict, total=False):
     # Intent routing
     intent: str
     selected_agents: list[str]
+    clarification_required: bool
+    clarification_question: str | None
 
     # RAG context
     retrieved_context: list[dict[str, Any]]
@@ -30,6 +32,10 @@ class EnginuityState(TypedDict, total=False):
     agent_status: Annotated[
         dict[str, str],
         operator.or_
+    ]
+    executed_agents: Annotated[
+        list[str],
+        operator.add
     ]
 
     # Individual agent errors
