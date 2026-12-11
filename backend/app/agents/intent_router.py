@@ -10,6 +10,7 @@ AVAILABLE_AGENTS = {
     "bug",
     "meeting",
     "planning",
+    "integration",
 }
 
 INTENT_AGENT_MAPPING = {
@@ -19,6 +20,7 @@ INTENT_AGENT_MAPPING = {
     "planning": {"planning"},
     "general": set(),
     "clarification_needed": set(),
+    "integration_analysis": {"integration"},
 }
 
 
@@ -35,6 +37,8 @@ Available agents:
    in meetings, and meeting summaries.
 4. planning: sprint planning, task prioritization, workload planning,
    and recommendations.
+5. integration: GitHub repositories, commits, pull requests,
+   Jira projects, boards, issues, and Google Calendar events.
 
 Supported intents:
 - sprint_analysis
@@ -44,6 +48,7 @@ Supported intents:
 - multi_agent
 - general
 - clarification_needed
+- integration_analysis
 
 Routing rules:
 - Select one specialist for a request that clearly belongs to one area.

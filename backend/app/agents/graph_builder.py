@@ -36,6 +36,7 @@ def create_agent_graph(db: Session):
         "bug": "agent_executor",
         "meeting": "agent_executor",
         "planning": "agent_executor",
+        "integration": "agent_executor",
         "skip_agents": "response_synthesizer",
     }
 

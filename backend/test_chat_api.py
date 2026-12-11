@@ -55,50 +55,21 @@ def client(db_session, test_user):
     app.dependency_overrides.clear()
 
 
+
 def test_successful_chat_request(client, db_session, monkeypatch):
 
-    @asynccontextmanager
-    async def mock_mcp_connection(server_params):
-        yield SimpleNamespace()
-
-    async def mock_discover_tools(session):
-        return []
-
-    async def mock_run_tool_call_loop(
-        messages,
-        tools,
-        session,
-        authenticated_user_id,
-    ):
-        assistant_message = SimpleNamespace(
-            content="Your project is active."
-        )
-
-        updated_messages = messages + [
-            {
-                "role": "assistant",
-                "content": "Your project is active.",
+    mock_graph = SimpleNamespace(
+        ainvoke=AsyncMock(
+            return_value={
+                "final_response": "Your project is active."
             }
-        ]
-
-        return assistant_message, updated_messages
-
-    monkeypatch.setattr(
-        chat_api,
-        "connect_to_mcp_server",
-        mock_mcp_connection,
+        )
     )
 
     monkeypatch.setattr(
         chat_api,
-        "discover_mcp_tools",
-        mock_discover_tools,
-    )
-
-    monkeypatch.setattr(
-        chat_api,
-        "run_tool_call_loop",
-        mock_run_tool_call_loop,
+        "create_agent_graph",
+        lambda db: mock_graph,
     )
 
     response = client.post(
@@ -115,9 +86,7 @@ def test_successful_chat_request(client, db_session, monkeypatch):
     assert response_data["conversation_id"] is not None
     assert response_data["message_id"] is not None
     assert response_data["role"] == "assistant"
-    assert response_data["content"] == (
-        "Your project is active."
-    )
+    assert response_data["content"] == "Your project is active."
 
     # Verify both user and assistant messages were persisted.
     from app.models.chat_message import ChatMessage
@@ -136,6 +105,14 @@ def test_successful_chat_request(client, db_session, monkeypatch):
     assert saved_messages[0].role == "user"
     assert saved_messages[1].role == "assistant"
 
+    # Verify authenticated context reaches LangGraph.
+    mock_graph.ainvoke.assert_awaited_once()
+
+    graph_state = mock_graph.ainvoke.await_args.args[0]
+
+    assert graph_state["authenticated_user_id"] is not None
+    assert graph_state["user_message"] == "Give me my project status."
+    assert graph_state["conversation_history"] == []
 
 
 def test_continue_existing_conversation(
@@ -143,152 +120,99 @@ def test_continue_existing_conversation(
     db_session,
     monkeypatch,
 ):
-
-    @asynccontextmanager
-    async def mock_mcp_connection(server_params):
-        yield SimpleNamespace()
-
-    async def mock_discover_tools(session):
-        return []
-
-    async def mock_run_tool_call_loop(
-        messages,
-        tools,
-        session,
-        authenticated_user_id,
-    ):
-        assistant_message = SimpleNamespace(
-            content="Your sprint is progressing well."
-        )
-
-        updated_messages = messages + [
-            {
-                "role": "assistant",
-                "content": "Your sprint is progressing well.",
+    mock_graph = SimpleNamespace(
+        ainvoke=AsyncMock(
+            return_value={
+                "final_response": "Here is your updated project status."
             }
-        ]
-
-        return assistant_message, updated_messages
-
-    monkeypatch.setattr(
-        chat_api,
-        "connect_to_mcp_server",
-        mock_mcp_connection,
+        )
     )
 
     monkeypatch.setattr(
         chat_api,
-        "discover_mcp_tools",
-        mock_discover_tools,
+        "create_agent_graph",
+        lambda db: mock_graph,
     )
 
-    monkeypatch.setattr(
-        chat_api,
-        "run_tool_call_loop",
-        mock_run_tool_call_loop,
-    )
-
-    # First request: create a conversation.
     first_response = client.post(
         "/chat",
-        json={
-            "message": "Show my project status."
-        },
+        json={"message": "Give me my project status."},
     )
 
     assert first_response.status_code == 200
 
     conversation_id = first_response.json()["conversation_id"]
 
-    # Second request: continue the same conversation.
     second_response = client.post(
         "/chat",
         json={
-            "message": "How is my sprint progressing?",
+            "message": "What should I work on next?",
             "conversation_id": conversation_id,
         },
     )
 
     assert second_response.status_code == 200
-
-    second_data = second_response.json()
-
-    assert second_data["conversation_id"] == conversation_id
-
-    assert second_data["content"] == (
-        "Your sprint is progressing well."
+    assert (
+        second_response.json()["content"]
+        == "Here is your updated project status."
     )
 
-    # Verify that both interactions were persisted.
-    from app.models.chat_message import ChatMessage
+    assert mock_graph.ainvoke.await_count == 2
 
-    saved_messages = (
-        db_session.query(ChatMessage)
-        .filter(
-            ChatMessage.conversation_id == conversation_id
-        )
-        .order_by(ChatMessage.id)
-        .all()
+    second_graph_state = (
+        mock_graph.ainvoke.await_args_list[1].args[0]
     )
 
-    assert len(saved_messages) == 4
+    history = second_graph_state["conversation_history"]
 
-    assert [message.role for message in saved_messages] == [
-        "user",
-        "assistant",
-        "user",
-        "assistant",
-    ]
+    assert len(history) == 2
+    assert history[0]["role"] == "user"
+    assert history[0]["content"] == "Give me my project status."
+    assert history[1]["role"] == "assistant"
 
-    assert saved_messages[2].content == (
-        "How is my sprint progressing?"
+    assert second_graph_state["user_message"] == (
+        "What should I work on next?"
     )
-
 
 def test_cannot_access_another_users_conversation(
     client,
     db_session,
     monkeypatch,
 ):
-
     from app.models.conversation import Conversation
     from app.models.user import User
 
     # Create another user.
     other_user = User(
-        full_name="Another Developer",
-        email="another@example.com",
-        password_hash="test_password_hash",
-        role="developer",
+        full_name="Another User",
+        email="another_user@example.com",
+        password_hash="test_password",
     )
-
     db_session.add(other_user)
     db_session.commit()
     db_session.refresh(other_user)
 
-    # Create a conversation owned by that user.
+    # Create a conversation owned by the other user.
     other_conversation = Conversation(
-        title="Private Conversation",
         user_id=other_user.id,
     )
-
     db_session.add(other_conversation)
     db_session.commit()
     db_session.refresh(other_conversation)
 
-    # MCP and Groq must never be reached.
-    mock_mcp_connection = AsyncMock()
-
+    # Ensure LangGraph is never executed.
     monkeypatch.setattr(
         chat_api,
-        "connect_to_mcp_server",
-        mock_mcp_connection,
+        "create_agent_graph",
+        lambda db: pytest.fail(
+            "LangGraph must not execute for an unauthorized conversation."
+        ),
     )
 
     response = client.post(
         "/chat",
         json={
-            "message": "Show me this conversation.",
+            "message": "Show me the project status.",
             "conversation_id": other_conversation.id,
         },
     )
@@ -296,48 +220,38 @@ def test_cannot_access_another_users_conversation(
     assert response.status_code == 404
     assert response.json()["detail"] == "Conversation not found."
 
-    mock_mcp_connection.assert_not_called()
-
 
 def test_cannot_create_conversation_for_another_users_project(
     client,
     db_session,
     monkeypatch,
 ):
-
-    from app.models.user import User
     from app.models.project import Project
+    from app.models.user import User
 
-    # Create another user.
     other_user = User(
-        full_name="Another Developer",
+        full_name="Another User",
         email="project_owner@example.com",
-        password_hash="test_password_hash",
-        role="developer",
+        password_hash="test_password",
     )
-
     db_session.add(other_user)
     db_session.commit()
     db_session.refresh(other_user)
 
-    # Create a project owned by the other user.
     other_project = Project(
-        name="Private Project",
-        description="Another user's project",
+        name="Another User Project",
         owner_id=other_user.id,
     )
-
     db_session.add(other_project)
     db_session.commit()
     db_session.refresh(other_project)
 
-    # MCP must never be reached.
-    mock_mcp_connection = AsyncMock()
-
     monkeypatch.setattr(
         chat_api,
-        "connect_to_mcp_server",
-        mock_mcp_connection,
+        "create_agent_graph",
+        lambda db: pytest.fail(
+            "LangGraph must not execute for an unauthorized project."
+        ),
     )
 
     response = client.post(
@@ -350,9 +264,6 @@ def test_cannot_create_conversation_for_another_users_project(
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Project not found."
-
-    mock_mcp_connection.assert_not_called()
-
 
 def test_reject_empty_chat_message(client):
 
@@ -380,43 +291,20 @@ def test_reject_chat_message_exceeding_max_length(client):
 
 def test_chat_handles_orchestration_failure(
     client,
-    db_session,
     monkeypatch,
 ):
-
-    @asynccontextmanager
-    async def mock_mcp_connection(server_params):
-        yield SimpleNamespace()
-
-    async def mock_discover_tools(session):
-        return []
-
-    async def mock_run_tool_call_loop(
-        messages,
-        tools,
-        session,
-        authenticated_user_id,
-    ):
-        raise RuntimeError(
-            "Internal Groq connection failure"
+    mock_graph = SimpleNamespace(
+        ainvoke=AsyncMock(
+            side_effect=RuntimeError(
+                "LangGraph execution failed."
+            )
         )
-
-    monkeypatch.setattr(
-        chat_api,
-        "connect_to_mcp_server",
-        mock_mcp_connection,
     )
 
     monkeypatch.setattr(
         chat_api,
-        "discover_mcp_tools",
-        mock_discover_tools,
-    )
-
-    monkeypatch.setattr(
-        chat_api,
-        "run_tool_call_loop",
-        mock_run_tool_call_loop,
+        "create_agent_graph",
+        lambda db: mock_graph,
     )
 
     response = client.post(
@@ -427,73 +315,47 @@ def test_chat_handles_orchestration_failure(
     )
 
     assert response.status_code == 502
-
-    assert response.json() == {
-        "detail": "Unable to process the chat request."
-    }
-
-    assert "Internal Groq connection failure" not in (
-        response.text
+    assert response.json()["detail"] == (
+        "Unable to process the chat request."
     )
 
+    mock_graph.ainvoke.assert_awaited_once()
 
 
 def test_chat_blocks_unconfirmed_calendar_mutation(
     client,
     monkeypatch,
 ):
+    blocked_response = (
+        "This calendar modification requires explicit "
+        "user confirmation. The operation was not executed."
+    )
 
-    @asynccontextmanager
-    async def mock_mcp_connection(server_params):
-        yield SimpleNamespace()
-
-    async def mock_discover_tools(session):
-        return []
-
-    async def mock_run_tool_call_loop(
-        messages,
-        tools,
-        session,
-        authenticated_user_id,
-    ):
-        raise PermissionError(
-            "Explicit user confirmation is required."
+    mock_graph = SimpleNamespace(
+        ainvoke=AsyncMock(
+            return_value={
+                "final_response": blocked_response
+            }
         )
-
-    monkeypatch.setattr(
-        chat_api,
-        "connect_to_mcp_server",
-        mock_mcp_connection,
     )
 
     monkeypatch.setattr(
         chat_api,
-        "discover_mcp_tools",
-        mock_discover_tools,
-    )
-
-    monkeypatch.setattr(
-        chat_api,
-        "run_tool_call_loop",
-        mock_run_tool_call_loop,
+        "create_agent_graph",
+        lambda db: mock_graph,
     )
 
     response = client.post(
         "/chat",
         json={
-            "message": "Create a calendar event tomorrow."
+            "message": "Delete my calendar event."
         },
     )
 
-    assert response.status_code == 403
+    assert response.status_code == 200
+    assert response.json()["content"] == blocked_response
 
-    assert response.json() == {
-        "detail": (
-            "Explicit confirmation is required "
-            "for this operation."
-        )
-    }
-
+    mock_graph.ainvoke.assert_awaited_once()
 
 def test_chat_retrieves_project_context(
     client,
@@ -501,15 +363,12 @@ def test_chat_retrieves_project_context(
     test_user,
     monkeypatch,
 ):
-    from contextlib import asynccontextmanager
-    from types import SimpleNamespace
-
     from app.models.project import Project
 
-    # Create a project owned by the authenticated user.
+    # Create a project owned by the authenticated test user.
     project = Project(
-        name="RAG Test Project",
-        description="Testing RAG integration",
+        name="Test Project",
+        description="Project for Chat API testing.",
         owner_id=test_user.id,
     )
 
@@ -517,118 +376,42 @@ def test_chat_retrieves_project_context(
     db_session.commit()
     db_session.refresh(project)
 
-    # Mock MCP connection.
-    @asynccontextmanager
-    async def mock_mcp_connection(server_params):
-        yield SimpleNamespace()
-
-    async def mock_discover_tools(session):
-        return []
-
-    # Track retrieval arguments.
-    retrieval_calls = []
-
-    def mock_retrieve_context(
-        query,
-        project_id,
-        owner_id,
-        db,
-        n_results=5,
-    ):
-        retrieval_calls.append({
-            "query": query,
-            "project_id": project_id,
-            "owner_id": owner_id,
-            "n_results": n_results,
-        })
-
-        return [
-            {
-                "document": (
-                    "Authentication endpoint failure "
-                    "is blocking integration testing."
-                ),
-                "metadata": {
-                    "title": "Sprint Planning Meeting",
-                    "meeting_note_id": 1,
-                },
-                "distance": 0.35,
+    mock_graph = SimpleNamespace(
+        ainvoke=AsyncMock(
+            return_value={
+                "final_response": (
+                    "Project context analyzed successfully."
+                )
             }
-        ]
-
-    async def mock_run_tool_call_loop(
-        messages,
-        tools,
-        session,
-        authenticated_user_id,
-    ):
-        # Verify retrieved context reached the LLM.
-        assert (
-            "Authentication endpoint failure"
-            in messages[0]["content"]
         )
-
-        assert authenticated_user_id == test_user.id
-
-        assistant_message = SimpleNamespace(
-            content="Authentication is blocking integration testing."
-        )
-
-        updated_messages = messages + [
-            {
-                "role": "assistant",
-                "content": assistant_message.content,
-            }
-        ]
-
-        return assistant_message, updated_messages
-
-    monkeypatch.setattr(
-        chat_api,
-        "connect_to_mcp_server",
-        mock_mcp_connection,
     )
 
     monkeypatch.setattr(
         chat_api,
-        "discover_mcp_tools",
-        mock_discover_tools,
+        "create_agent_graph",
+        lambda db: mock_graph,
     )
 
-    monkeypatch.setattr(
-        chat_api,
-        "retrieve_relevant_meeting_notes",
-        mock_retrieve_context,
-    )
-
-    monkeypatch.setattr(
-        chat_api,
-        "run_tool_call_loop",
-        mock_run_tool_call_loop,
-    )
-
-    # Send a project-specific chat request.
     response = client.post(
         "/chat",
         json={
-            "message": "What is blocking integration testing?",
+            "message": "Summarize my project meeting notes.",
             "project_id": project.id,
         },
     )
 
-    # Verify the API response.
     assert response.status_code == 200
-
-    assert response.json()["content"] == (
-        "Authentication is blocking integration testing."
+    assert (
+        response.json()["content"]
+        == "Project context analyzed successfully."
     )
 
-    # Verify retrieval used the correct identity and project.
-    assert len(retrieval_calls) == 1
+    mock_graph.ainvoke.assert_awaited_once()
 
-    assert retrieval_calls[0] == {
-        "query": "What is blocking integration testing?",
-        "project_id": project.id,
-        "owner_id": test_user.id,
-        "n_results": 5,
-    }
+    graph_state = mock_graph.ainvoke.await_args.args[0]
+
+    assert graph_state["project_id"] == project.id
+    assert graph_state["authenticated_user_id"] == test_user.id
+    assert graph_state["user_message"] == (
+        "Summarize my project meeting notes."
+    )

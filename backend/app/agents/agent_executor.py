@@ -19,6 +19,7 @@ def create_agent_executor_node(db: Session):
             "bug",
             "meeting",
             "planning",
+            "integration",
         ]
 
         agent_name = next(

@@ -7,6 +7,7 @@ AGENT_EXECUTION_ORDER = [
     "bug",
     "meeting",
     "planning",
+    "integration",
 ]
 
 
