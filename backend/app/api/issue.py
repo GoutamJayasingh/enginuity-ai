@@ -11,6 +11,13 @@ from app.services.issue_service import IssueService, assign_issue_to_sprint
 from app.api.auth import get_current_user
 from app.models.user import User
 
+from fastapi import HTTPException, status
+
+from app.dependencies.current_user import (
+    get_current_user as get_authenticated_user
+)
+
+from app.agents.bug_agent_service import analyze_project_bugs
     
 router = APIRouter(
     prefix="/issues",
@@ -107,3 +114,22 @@ def assign_issue_to_sprint_endpoint(
         sprint_id,
         db
     )
+
+@router.get("/projects/{project_id}/bug-analytics")
+def get_project_bug_analytics(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_authenticated_user),
+):
+    try:
+        return analyze_project_bugs(
+            db=db,
+            project_id=project_id,
+            authenticated_user_id=current_user.id,
+        )
+
+    except PermissionError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found or access denied.",
+        )

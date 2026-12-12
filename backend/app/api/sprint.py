@@ -27,6 +27,16 @@ from app.services.sprint_service import (
     get_sprint_summary
 )
 
+from fastapi import HTTPException, status
+
+from app.dependencies.current_user import (
+    get_current_user as get_authenticated_user
+)
+
+from app.agents.planning_agent_service import (
+    analyze_project_planning
+)
+
 router = APIRouter(
     prefix="/sprints",
     tags=["Sprint Management"]
@@ -144,3 +154,25 @@ def get_sprint_summary_endpoint(
         sprint_id,
         db
     )
+
+@router.get("/projects/{project_id}/planning-analytics")
+def get_project_planning_analytics(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_authenticated_user),
+):
+    try:
+        return analyze_project_planning(
+            db=db,
+            project_id=project_id,
+            authenticated_user_id=current_user.id,
+        )
+
+    except HTTPException:
+        raise
+
+    except PermissionError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found or access denied.",
+        )

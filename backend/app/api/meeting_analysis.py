@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.api.auth import get_current_user
+from app.dependencies.current_user import get_current_user
 from app.db.session import get_db
 from app.models.user import User
 from app.services.meeting_service import get_meeting_note
@@ -11,6 +11,9 @@ from app.services.meeting_analysis_service import (
     persist_meeting_action_items,
     persist_meeting_blockers,
     persist_meeting_risks,
+)
+from app.agents.meeting_agent_service import (
+    analyze_project_meetings,
 )
 
 from app.models.meeting_decision import MeetingDecision
@@ -33,6 +36,7 @@ def analyze_meeting(
 ):
     meeting_note = get_meeting_note(
         meeting_note_id=meeting_note_id,
+        owner_id=current_user.id,
         db=db,
     )
 
@@ -123,3 +127,26 @@ def meeting_has_existing_intelligence(
             return True
 
     return False
+
+@router.get("/project/{project_id}/analytics")
+def get_project_meeting_analytics(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        get_current_user
+    ),
+):
+    try:
+        analytics = analyze_project_meetings(
+            db=db,
+            project_id=project_id,
+            authenticated_user_id=current_user.id,
+        )
+
+        return analytics
+
+    except PermissionError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found or access denied.",
+        )
