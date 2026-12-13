@@ -152,6 +152,11 @@ def calculate_sprint_risk(
         if normalize(sprint.get("status")) == "active"
     ]
 
+    if not active_sprints:
+        return build_dimension(0, 0, {
+            "message": "No active sprint data available for sprint risk assessment."
+        })
+
     active_sprint_ids = {
         sprint.get("id")
         for sprint in active_sprints
@@ -182,11 +187,18 @@ def calculate_sprint_risk(
         )
     ]
 
-    # Total issues belonging to active sprints.
-    active_total_issues = sum(
-        sprint.get("total_issues", 0)
+    # Verify that every active sprint has a valid issue count.
+    has_complete_issue_counts = all(
+        type(sprint.get("total_issues")) is int
+        and sprint.get("total_issues") >= 0
         for sprint in active_sprints
-        if isinstance(sprint.get("total_issues", 0), int)
+    )
+
+    # Calculate the total only when all active sprint counts are valid.
+    active_total_issues = (
+        sum(sprint["total_issues"] for sprint in active_sprints)
+        if has_complete_issue_counts
+        else 0
     )
 
     # Unfinished issue scoring: maximum 20.
@@ -249,13 +261,22 @@ def calculate_sprint_risk(
             + concentration_points
             + multiple_active_points
         ),
-        available_points=100,
-        evidence=evidence,
+        available_points=(
+            100 if has_complete_issue_counts and active_total_issues > 0
+            else 80
+        ),
+        evidence={
+            **evidence,
+            "work_concentration_assessable": (
+                has_complete_issue_counts and active_total_issues > 0
+            ),
+        },
     )
 
 # ---------------------------------------------------------
 # 2. Bug Risk
 # ---------------------------------------------------------
+
 
 def calculate_bug_risk(bug_data: dict) -> dict:
 
@@ -263,13 +284,26 @@ def calculate_bug_risk(bug_data: dict) -> dict:
     total_bugs = bug_data.get("total_bugs")
     bugs = bug_data.get("bugs")
 
+    # Validate count types and values.
     if (
-        total_issues is None
-        or total_bugs is None
+        type(total_issues) is not int
+        or total_issues < 0
+        or type(total_bugs) is not int
+        or total_bugs < 0
         or not isinstance(bugs, list)
+        or not all(isinstance(bug, dict) for bug in bugs)
     ):
         return build_dimension(0, 0, {
             "message": "Complete project bug analytics unavailable."
+        })
+
+    # Validate consistency between analytics and bug records.
+    if (
+        total_bugs != len(bugs)
+        or total_bugs > total_issues
+    ):
+        return build_dimension(0, 0, {
+            "message": "Inconsistent project bug analytics."
         })
 
     open_bugs = [
@@ -337,11 +371,14 @@ def calculate_bug_risk(bug_data: dict) -> dict:
     evidence = {
         "total_project_issues": total_issues,
         "total_bugs": total_bugs,
+        "validated_bug_records": len(bugs),
         "open_bugs": open_count,
         "high_priority_open_bugs": high_count,
         "critical_open_bugs": critical_count,
         "bug_percentage": bug_percentage,
     }
+
+    available_points = 80 if total_issues == 0 else 100
 
     return build_dimension(
         points=(
@@ -350,13 +387,14 @@ def calculate_bug_risk(bug_data: dict) -> dict:
             + critical_points
             + concentration_points
         ),
-        available_points=100,
+        available_points=available_points,
         evidence=evidence,
     )
 
 # ---------------------------------------------------------
 # 3. Meeting Risk
 # ---------------------------------------------------------
+
 
 def calculate_meeting_risk(meeting_data: dict) -> dict:
 
@@ -367,39 +405,83 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
             "message": "Meeting analytics unavailable."
         })
 
-    required_fields = [
+    required_distribution_fields = [
         "blocker_status_distribution",
         "blocker_severity_distribution",
         "risk_status_distribution",
         "risk_severity_distribution",
+    ]
+
+    required_list_fields = [
         "overdue_action_items",
         "unassigned_action_items",
         "repeated_blockers",
         "repeated_risks",
     ]
 
-    if any(field not in analytics for field in required_fields):
-        return build_dimension(0, 0, {
-            "message": "Required meeting indicators unavailable."
-        })
+    # Validate distribution structures and their counts.
+    for field in required_distribution_fields:
+        distribution = analytics.get(field)
 
-    meetings = meeting_data.get("meetings", [])
+        if (
+            not isinstance(distribution, dict)
+            or any(
+                not isinstance(key, str)
+                or type(count) is not int
+                or count < 0
+                for key, count in distribution.items()
+            )
+        ):
+            return build_dimension(0, 0, {
+                "message": f"Invalid meeting analytics: {field}."
+            })
+
+    # Validate action-item and repeated-concern lists.
+    for field in required_list_fields:
+        if not isinstance(analytics.get(field), list):
+            return build_dimension(0, 0, {
+                "message": f"Invalid meeting analytics: {field}."
+            })
+
+    # Meeting details are necessary to calculate blocker and risk counts.
+    meetings = meeting_data.get("meetings")
 
     if not isinstance(meetings, list):
         return build_dimension(0, 0, {
             "message": "Meeting details unavailable."
         })
 
+    # Validate nested meeting, blocker and risk records.
+    for meeting in meetings:
+        if not isinstance(meeting, dict):
+            return build_dimension(0, 0, {
+                "message": "Invalid meeting record."
+            })
+
+        for field in ("blockers", "risks"):
+            records = meeting.get(field)
+
+            if (
+                not isinstance(records, list)
+                or not all(
+                    isinstance(record, dict)
+                    for record in records
+                )
+            ):
+                return build_dimension(0, 0, {
+                    "message": f"Invalid meeting {field} data."
+                })
+
     blockers = [
         blocker
         for meeting in meetings
-        for blocker in meeting.get("blockers", [])
+        for blocker in meeting["blockers"]
     ]
 
     risks = [
         risk
         for meeting in meetings
-        for risk in meeting.get("risks", [])
+        for risk in meeting["risks"]
     ]
 
     open_blockers = [
@@ -543,6 +625,11 @@ def calculate_planning_risk(
             "message": "Planning date analytics unavailable."
         })
 
+    if not sprints:
+        return build_dimension(0, 0, {
+            "message": "No sprint schedule data available for planning risk assessment."
+        })
+
     # Count each distinct overlapping sprint pair once.
     overlap_pairs = set()
 
@@ -639,6 +726,7 @@ def calculate_planning_risk(
 # 5. GitHub Activity Risk
 # ---------------------------------------------------------
 
+
 def calculate_github_activity_risk(
     github_data: dict,
     today: date,
@@ -646,39 +734,70 @@ def calculate_github_activity_risk(
 
     repositories = github_data.get("repositories")
 
-    if not isinstance(repositories, list) or not repositories:
+    if (
+        not isinstance(repositories, list)
+        or not repositories
+        or not all(isinstance(repo, dict) for repo in repositories)
+    ):
         return build_dimension(0, 0, {
-            "message": "No connected repository data available."
+            "message": "No valid connected repository data available."
         })
+
+    # Check whether commit and PR data are explicitly available
+    # for every connected repository.
+    commit_data_available = all(
+        "commits" in repository
+        and isinstance(repository["commits"], list)
+        for repository in repositories
+    )
+
+    pull_requests_data_available = all(
+        "pull_requests" in repository
+        and isinstance(repository["pull_requests"], list)
+        for repository in repositories
+    )
 
     commits = [
         commit
         for repository in repositories
-        for commit in repository.get("commits", [])
+        if isinstance(repository.get("commits"), list)
+        for commit in repository["commits"]
+        if isinstance(commit, dict)
     ]
 
     pull_requests = [
         pr
         for repository in repositories
-        for pr in repository.get("pull_requests", [])
+        if isinstance(repository.get("pull_requests"), list)
+        for pr in repository["pull_requests"]
+        if isinstance(pr, dict)
     ]
 
-    latest_commit_dates = [
+    commit_dates = [
         as_date(commit.get("committed_at"))
         for commit in commits
     ]
 
-    latest_commit_dates = [
-        value for value in latest_commit_dates
-        if value is not None
+    future_commit_dates = [
+        value for value in commit_dates
+        if value is not None and value > today
+    ]
+
+    valid_commit_dates = [
+        value for value in commit_dates
+        if value is not None and value <= today
     ]
 
     # Commit inactivity: maximum 50
     commit_points = 0
     inactivity_days = None
 
-    if latest_commit_dates:
-        latest_commit = max(latest_commit_dates)
+    commit_indicator_available = (
+        commit_data_available and bool(valid_commit_dates)
+    )
+
+    if commit_indicator_available:
+        latest_commit = max(valid_commit_dates)
         inactivity_days = (today - latest_commit).days
 
         if inactivity_days > 60:
@@ -693,15 +812,16 @@ def calculate_github_activity_risk(
     # Stale open PRs: maximum 30
     stale_prs = []
 
-    for pr in pull_requests:
-        if normalize(pr.get("state")) != "open":
-            continue
+    if pull_requests_data_available:
+        for pr in pull_requests:
+            if normalize(pr.get("state")) != "open":
+                continue
 
-        updated_date = as_date(pr.get("updated_at"))
+            updated_date = as_date(pr.get("updated_at"))
 
-        if updated_date is not None:
-            if (today - updated_date).days > 14:
-                stale_prs.append(pr)
+            if updated_date is not None:
+                if (today - updated_date).days > 14:
+                    stale_prs.append(pr)
 
     stale_count = len(stale_prs)
 
@@ -722,7 +842,7 @@ def calculate_github_activity_risk(
             normalize(pr.get("state")) == "closed"
             and not pr.get("merged", False)
         )
-    ]
+    ] if pull_requests_data_available else []
 
     unmerged_count = len(unmerged_closed)
 
@@ -733,19 +853,22 @@ def calculate_github_activity_risk(
     else:
         unmerged_points = 20
 
-    # Normalize against indicators with sufficient data.
+    # Normalize only against indicators with sufficient data.
     available_points = (
-        (50 if latest_commit_dates else 0)
-        + 30
-        + 20
+        (50 if commit_indicator_available else 0)
+        + (50 if pull_requests_data_available else 0)
     )
 
     evidence = {
         "repository_count": len(repositories),
         "recorded_commit_count": len(commits),
+        "commit_data_available": commit_data_available,
+        "commit_indicator_available": commit_indicator_available,
+        "pull_requests_data_available": pull_requests_data_available,
+        "future_dated_commit_count": len(future_commit_dates),
         "latest_recorded_commit": (
-            max(latest_commit_dates).isoformat()
-            if latest_commit_dates else None
+            max(valid_commit_dates).isoformat()
+            if valid_commit_dates else None
         ),
         "commit_inactivity_days": inactivity_days,
         "stale_open_pull_requests": stale_count,
@@ -761,7 +884,6 @@ def calculate_github_activity_risk(
         available_points=available_points,
         evidence=evidence,
     )
-
 
 # ---------------------------------------------------------
 # Overall Risk Assessment
