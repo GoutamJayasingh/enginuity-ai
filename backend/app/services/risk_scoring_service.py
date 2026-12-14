@@ -127,25 +127,74 @@ def active_status(status: Any) -> bool:
 # ---------------------------------------------------------
 
 
+
+
 def calculate_sprint_risk(
     planning_data: dict,
     today: date,
 ) -> dict:
 
-    sprints = planning_data.get("sprints")
-
-    if not isinstance(sprints, list):
+    if not isinstance(planning_data, dict):
         return build_dimension(0, 0, {
-            "message": "Sprint data unavailable."
+            "message": "Sprint analytics must be a valid dictionary."
         })
 
+    sprints = planning_data.get("sprints")
     unfinished_issues = planning_data.get("unfinished_issues")
 
-    if not isinstance(unfinished_issues, list):
+    if not isinstance(sprints, list) or not isinstance(unfinished_issues, list):
         return build_dimension(0, 0, {
-            "message": "Unfinished issue details unavailable."
+            "message": "Sprint or unfinished issue data unavailable."
         })
 
+    if not sprints:
+        return build_dimension(0, 0, {
+            "message": "No sprint data available."
+        })
+
+    # Validate sprint records and their identifiers.
+    sprint_ids = set()
+
+    for sprint in sprints:
+        if not isinstance(sprint, dict):
+            return build_dimension(0, 0, {
+                "message": "Malformed sprint record."
+            })
+
+        sprint_id = sprint.get("id")
+        sprint_status = sprint.get("status")
+
+        if (
+            type(sprint_id) is not int
+            or sprint_id <= 0
+            or sprint_id in sprint_ids
+            or not isinstance(sprint_status, str)
+            or not sprint_status.strip()
+        ):
+            return build_dimension(0, 0, {
+                "message": "Invalid sprint identifier or status."
+            })
+
+        sprint_ids.add(sprint_id)
+
+    # Validate unfinished issue records.
+    for issue in unfinished_issues:
+        if not isinstance(issue, dict):
+            return build_dimension(0, 0, {
+                "message": "Malformed unfinished issue record."
+            })
+
+        issue_sprint_id = issue.get("sprint_id")
+
+        if (
+            type(issue_sprint_id) is not int
+            or issue_sprint_id not in sprint_ids
+        ):
+            return build_dimension(0, 0, {
+                "message": "Invalid sprint reference in unfinished issue data."
+            })
+
+    # Identify active sprints.
     active_sprints = [
         sprint
         for sprint in sprints
@@ -158,19 +207,32 @@ def calculate_sprint_risk(
         })
 
     active_sprint_ids = {
-        sprint.get("id")
-        for sprint in active_sprints
-        if sprint.get("id") is not None
+        sprint["id"] for sprint in active_sprints
     }
 
-    # Only count unfinished issues belonging to active sprints.
+    # Only consider unfinished issues belonging to active sprints.
     active_unfinished_issues = [
         issue
         for issue in unfinished_issues
-        if issue.get("sprint_id") in active_sprint_ids
+        if issue["sprint_id"] in active_sprint_ids
     ]
 
     unfinished_count = len(active_unfinished_issues)
+
+    # A priority indicator is assessable only when every active
+    # unfinished issue has a non-empty string priority.
+    recognized_priorities = {
+        "low",
+        "medium",
+        "high",
+        "critical",
+    }
+
+    priority_indicator_available = all(
+        isinstance(issue.get("priority"), str)
+        and normalize(issue.get("priority")) in recognized_priorities
+        for issue in active_unfinished_issues
+    )
 
     high_priority_unfinished = sum(
         1
@@ -178,27 +240,67 @@ def calculate_sprint_risk(
         if normalize(issue.get("priority")) == "high"
     )
 
-    expired_active_sprints = [
-        sprint
-        for sprint in active_sprints
-        if (
-            as_date(sprint.get("end_date")) is not None
-            and as_date(sprint.get("end_date")) < today
-        )
-    ]
-
-    # Verify that every active sprint has a valid issue count.
+    # Validate active sprint issue counts.
     has_complete_issue_counts = all(
         type(sprint.get("total_issues")) is int
-        and sprint.get("total_issues") >= 0
+        and sprint["total_issues"] >= 0
         for sprint in active_sprints
     )
 
-    # Calculate the total only when all active sprint counts are valid.
     active_total_issues = (
         sum(sprint["total_issues"] for sprint in active_sprints)
         if has_complete_issue_counts
         else 0
+    )
+
+    # Check issue-count consistency separately for every active sprint.
+    unfinished_counts_by_sprint = {
+        sprint_id: sum(
+            1
+            for issue in active_unfinished_issues
+            if issue["sprint_id"] == sprint_id
+        )
+        for sprint_id in active_sprint_ids
+    }
+
+    issue_count_consistent = (
+        has_complete_issue_counts
+        and all(
+            unfinished_counts_by_sprint[sprint["id"]]
+            <= sprint["total_issues"]
+            for sprint in active_sprints
+        )
+    )
+
+    concentration_assessable = (
+        issue_count_consistent
+        and active_total_issues > 0
+    )
+
+    # Validate whether expiry can be assessed for every active sprint.
+    active_end_dates = []
+
+    for sprint in active_sprints:
+        try:
+            parsed_end_date = as_date(sprint.get("end_date"))
+        except (TypeError, ValueError, OverflowError):
+            parsed_end_date = None
+
+        active_end_dates.append(parsed_end_date)
+
+    expiry_assessable = all(
+        end_date is not None
+        for end_date in active_end_dates
+    )
+
+    expired_active_sprints = (
+        [
+            sprint
+            for sprint, end_date in zip(active_sprints, active_end_dates)
+            if end_date < today
+        ]
+        if expiry_assessable
+        else []
     )
 
     # Unfinished issue scoring: maximum 20.
@@ -212,7 +314,9 @@ def calculate_sprint_risk(
         unfinished_points = 20
 
     # High-priority unfinished issues: maximum 20.
-    if high_priority_unfinished == 0:
+    if not priority_indicator_available:
+        high_priority_points = 0
+    elif high_priority_unfinished == 0:
         high_priority_points = 0
     elif high_priority_unfinished == 1:
         high_priority_points = 10
@@ -227,7 +331,7 @@ def calculate_sprint_risk(
     # Work concentration: maximum 20.
     concentration_points = 0
 
-    if active_total_issues > 0:
+    if concentration_assessable:
         open_ratio = unfinished_count / active_total_issues
 
         if open_ratio >= 0.75:
@@ -245,32 +349,46 @@ def calculate_sprint_risk(
     else:
         multiple_active_points = 15
 
+    # Exclude indicators whose source data is incomplete.
+    available_points = (
+        20
+        + (20 if priority_indicator_available else 0)
+        + 15
+        + (25 if expiry_assessable else 0)
+        + (20 if concentration_assessable else 0)
+    )
+
     evidence = {
         "unfinished_issues_in_active_sprints": unfinished_count,
         "high_priority_unfinished_issues": high_priority_unfinished,
+        "priority_indicator_available": priority_indicator_available,
+        "unclassified_priority_issues": sum(
+            1
+            for issue in active_unfinished_issues
+            if (
+                not isinstance(issue.get("priority"), str)
+                or not issue["priority"].strip()
+            )
+        ),
         "expired_active_sprints": len(expired_active_sprints),
         "active_sprint_total_issues": active_total_issues,
         "active_sprints": len(active_sprints),
+        "expiry_assessable": expiry_assessable,
+        "concentration_assessable": concentration_assessable,
+        "work_concentration_assessable": concentration_assessable,
+        "issue_count_consistent": issue_count_consistent,
     }
 
     return build_dimension(
         points=(
             unfinished_points
-            + high_priority_points
+            + (high_priority_points if priority_indicator_available else 0)
             + expired_points
             + concentration_points
             + multiple_active_points
         ),
-        available_points=(
-            100 if has_complete_issue_counts and active_total_issues > 0
-            else 80
-        ),
-        evidence={
-            **evidence,
-            "work_concentration_assessable": (
-                has_complete_issue_counts and active_total_issues > 0
-            ),
-        },
+        available_points=available_points,
+        evidence=evidence,
     )
 
 # ---------------------------------------------------------
@@ -278,13 +396,18 @@ def calculate_sprint_risk(
 # ---------------------------------------------------------
 
 
+
+
 def calculate_bug_risk(bug_data: dict) -> dict:
+    if not isinstance(bug_data, dict):
+        return build_dimension(0, 0, {
+            "message": "Bug analytics must be a valid dictionary."
+        })
 
     total_issues = bug_data.get("total_project_issues")
     total_bugs = bug_data.get("total_bugs")
     bugs = bug_data.get("bugs")
 
-    # Validate count types and values.
     if (
         type(total_issues) is not int
         or total_issues < 0
@@ -297,7 +420,6 @@ def calculate_bug_risk(bug_data: dict) -> dict:
             "message": "Complete project bug analytics unavailable."
         })
 
-    # Validate consistency between analytics and bug records.
     if (
         total_bugs != len(bugs)
         or total_bugs > total_issues
@@ -306,22 +428,62 @@ def calculate_bug_risk(bug_data: dict) -> dict:
             "message": "Inconsistent project bug analytics."
         })
 
-    open_bugs = [
-        bug for bug in bugs
-        if active_status(bug.get("status"))
-    ]
+    recognized_status = all(
+        isinstance(bug.get("status"), str)
+        and (
+            active_status(bug.get("status"))
+            or completed_status(bug.get("status"))
+        )
+        for bug in bugs
+    )
 
-    high_priority_bugs = [
-        bug for bug in open_bugs
-        if normalize(bug.get("priority")) == "high"
-    ]
+    unclassified_status_count = sum(
+        1
+        for bug in bugs
+        if not (
+            isinstance(bug.get("status"), str)
+            and (
+                active_status(bug.get("status"))
+                or completed_status(bug.get("status"))
+            )
+        )
+    )
 
-    critical_bugs = [
-        bug for bug in open_bugs
-        if normalize(bug.get("priority")) == "critical"
-    ]
+    open_bugs = (
+        [
+            bug for bug in bugs
+            if active_status(bug.get("status"))
+        ]
+        if recognized_status
+        else []
+    )
 
-    # Open bugs: maximum 30
+    recognized_priorities = {
+        "low",
+        "medium",
+        "high",
+        "critical",
+    }
+
+    priority_indicator_available = (
+        recognized_status
+        and all(
+            isinstance(bug.get("priority"), str)
+            and normalize(bug.get("priority")) in recognized_priorities
+            for bug in open_bugs
+        )
+    )
+
+    unclassified_priority_count = sum(
+        1
+        for bug in open_bugs
+        if (
+            not isinstance(bug.get("priority"), str)
+            or normalize(bug.get("priority")) not in recognized_priorities
+        )
+    )
+
+    # Open bug count: maximum 30.
     open_count = len(open_bugs)
 
     if open_count == 0:
@@ -333,7 +495,25 @@ def calculate_bug_risk(bug_data: dict) -> dict:
     else:
         open_points = 30
 
-    # High-priority open bugs: maximum 25
+    high_priority_bugs = (
+        [
+            bug for bug in open_bugs
+            if normalize(bug.get("priority")) == "high"
+        ]
+        if priority_indicator_available
+        else []
+    )
+
+    critical_bugs = (
+        [
+            bug for bug in open_bugs
+            if normalize(bug.get("priority")) == "critical"
+        ]
+        if priority_indicator_available
+        else []
+    )
+
+    # High-priority open bugs: maximum 25.
     high_count = len(high_priority_bugs)
 
     if high_count == 0:
@@ -343,21 +523,16 @@ def calculate_bug_risk(bug_data: dict) -> dict:
     else:
         high_points = 25
 
-    # Critical open bugs: maximum 25
+    # Critical open bugs: maximum 25.
     critical_count = len(critical_bugs)
+    critical_points = 25 if critical_count > 0 else 0
 
-    critical_points = (
-        25 if critical_count > 0 else 0
-    )
-
-    # Bug concentration: maximum 20
+    # Bug concentration: maximum 20.
     concentration_points = 0
     bug_percentage = None
 
     if total_issues > 0:
-        bug_percentage = (
-            total_bugs / total_issues
-        ) * 100
+        bug_percentage = (total_bugs / total_issues) * 100
 
         if bug_percentage >= 75:
             concentration_points = 20
@@ -368,25 +543,39 @@ def calculate_bug_risk(bug_data: dict) -> dict:
         elif bug_percentage >= 10:
             concentration_points = 5
 
+    available_points = (
+        (30 if recognized_status else 0)
+        + (50 if priority_indicator_available else 0)
+        + (20 if total_issues > 0 else 0)
+    )
+
     evidence = {
         "total_project_issues": total_issues,
         "total_bugs": total_bugs,
         "validated_bug_records": len(bugs),
-        "open_bugs": open_count,
-        "high_priority_open_bugs": high_count,
-        "critical_open_bugs": critical_count,
+        "status_indicator_available": recognized_status,
+        "unclassified_status_count": unclassified_status_count,
+        "open_bugs": open_count if recognized_status else None,
+        "priority_indicator_available": priority_indicator_available,
+        "unclassified_priority_count": unclassified_priority_count,
+        "high_priority_open_bugs": (
+            high_count if priority_indicator_available else None
+        ),
+        "critical_open_bugs": (
+            critical_count if priority_indicator_available else None
+        ),
         "bug_percentage": bug_percentage,
     }
 
-    available_points = 80 if total_issues == 0 else 100
+    points = (
+        open_points
+        + (high_points + critical_points
+           if priority_indicator_available else 0)
+        + concentration_points
+    )
 
     return build_dimension(
-        points=(
-            open_points
-            + high_points
-            + critical_points
-            + concentration_points
-        ),
+        points=points,
         available_points=available_points,
         evidence=evidence,
     )
@@ -396,7 +585,12 @@ def calculate_bug_risk(bug_data: dict) -> dict:
 # ---------------------------------------------------------
 
 
+
 def calculate_meeting_risk(meeting_data: dict) -> dict:
+    if not isinstance(meeting_data, dict):
+        return build_dimension(0, 0, {
+            "message": "Meeting data must be a valid dictionary."
+        })
 
     analytics = meeting_data.get("analytics")
 
@@ -419,7 +613,6 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
         "repeated_risks",
     ]
 
-    # Validate distribution structures and their counts.
     for field in required_distribution_fields:
         distribution = analytics.get(field)
 
@@ -436,14 +629,12 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
                 "message": f"Invalid meeting analytics: {field}."
             })
 
-    # Validate action-item and repeated-concern lists.
     for field in required_list_fields:
         if not isinstance(analytics.get(field), list):
             return build_dimension(0, 0, {
                 "message": f"Invalid meeting analytics: {field}."
             })
 
-    # Meeting details are necessary to calculate blocker and risk counts.
     meetings = meeting_data.get("meetings")
 
     if not isinstance(meetings, list):
@@ -484,27 +675,141 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
         for risk in meeting["risks"]
     ]
 
-    open_blockers = [
-        blocker for blocker in blockers
-        if active_status(blocker.get("status"))
-    ]
+    recognized_severities = {
+        "low",
+        "medium",
+        "high",
+        "critical",
+    }
 
-    open_risks = [
-        risk for risk in risks
-        if active_status(risk.get("status"))
-    ]
+    # Status must be explicitly recognized for every record.
+    blocker_status_available = all(
+        isinstance(blocker.get("status"), str)
+        and (
+            active_status(blocker.get("status"))
+            or completed_status(blocker.get("status"))
+        )
+        for blocker in blockers
+    )
 
-    high_blockers = [
-        blocker for blocker in open_blockers
-        if normalize(blocker.get("severity")) == "high"
-    ]
+    risk_status_available = all(
+        isinstance(risk.get("status"), str)
+        and (
+            active_status(risk.get("status"))
+            or completed_status(risk.get("status"))
+        )
+        for risk in risks
+    )
 
-    high_risks = [
-        risk for risk in open_risks
-        if normalize(risk.get("severity")) == "high"
-    ]
+    unclassified_blocker_statuses = sum(
+        1
+        for blocker in blockers
+        if not (
+            isinstance(blocker.get("status"), str)
+            and (
+                active_status(blocker.get("status"))
+                or completed_status(blocker.get("status"))
+            )
+        )
+    )
 
-    # Open blockers: maximum 20
+    unclassified_risk_statuses = sum(
+        1
+        for risk in risks
+        if not (
+            isinstance(risk.get("status"), str)
+            and (
+                active_status(risk.get("status"))
+                or completed_status(risk.get("status"))
+            )
+        )
+    )
+
+    # Calculate open records only when their status data is complete.
+    open_blockers = (
+        [
+            blocker for blocker in blockers
+            if active_status(blocker.get("status"))
+        ]
+        if blocker_status_available
+        else []
+    )
+
+    open_risks = (
+        [
+            risk for risk in risks
+            if active_status(risk.get("status"))
+        ]
+        if risk_status_available
+        else []
+    )
+
+    # Severity indicators are assessable only when every open
+    # record has a recognized severity.
+    blocker_severity_available = (
+        blocker_status_available
+        and all(
+            isinstance(blocker.get("severity"), str)
+            and normalize(blocker.get("severity"))
+            in recognized_severities
+            for blocker in open_blockers
+        )
+    )
+
+    risk_severity_available = (
+        risk_status_available
+        and all(
+            isinstance(risk.get("severity"), str)
+            and normalize(risk.get("severity"))
+            in recognized_severities
+            for risk in open_risks
+        )
+    )
+
+    unclassified_blocker_severities = sum(
+        1
+        for blocker in open_blockers
+        if (
+            not isinstance(blocker.get("severity"), str)
+            or normalize(blocker.get("severity"))
+            not in recognized_severities
+        )
+    )
+
+    unclassified_risk_severities = sum(
+        1
+        for risk in open_risks
+        if (
+            not isinstance(risk.get("severity"), str)
+            or normalize(risk.get("severity"))
+            not in recognized_severities
+        )
+    )
+
+    high_severities = {
+    "high",
+    "critical",
+}
+
+    high_blockers = (
+        [
+            blocker for blocker in open_blockers
+            if normalize(blocker.get("severity")) in high_severities
+        ]
+        if blocker_severity_available
+        else []
+    )
+
+    high_risks = (
+        [
+            risk for risk in open_risks
+            if normalize(risk.get("severity")) in high_severities
+        ]
+        if risk_severity_available
+        else []
+    )
+
+    # Open blockers: maximum 20.
     blocker_count = len(open_blockers)
 
     if blocker_count == 0:
@@ -516,7 +821,7 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
     else:
         blocker_points = 20
 
-    # High-severity blockers: maximum 15
+    # High-severity blockers: maximum 15.
     if len(high_blockers) == 0:
         high_blocker_points = 0
     elif len(high_blockers) == 1:
@@ -524,7 +829,7 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
     else:
         high_blocker_points = 15
 
-    # Open risks: maximum 15
+    # Open risks: maximum 15.
     risk_count = len(open_risks)
 
     if risk_count == 0:
@@ -536,7 +841,7 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
     else:
         risk_points = 15
 
-    # High-severity risks: maximum 10
+    # High-severity risks: maximum 10.
     if len(high_risks) == 0:
         high_risk_points = 0
     elif len(high_risks) == 1:
@@ -544,7 +849,7 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
     else:
         high_risk_points = 10
 
-    # Overdue actions: maximum 25
+    # Overdue actions: maximum 25.
     overdue_count = len(analytics["overdue_action_items"])
 
     if overdue_count == 0:
@@ -556,7 +861,7 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
     else:
         overdue_points = 25
 
-    # Unassigned actions: maximum 5
+    # Unassigned actions: maximum 5.
     unassigned_count = len(
         analytics["unassigned_action_items"]
     )
@@ -568,54 +873,87 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
     else:
         unassigned_points = 5
 
-    # Repeated concerns: maximum 10
-    repeated_blockers = len(
-        analytics["repeated_blockers"]
-    )
-
-    repeated_risks = len(
-        analytics["repeated_risks"]
-    )
+    # Repeated concerns: maximum 10.
+    repeated_blockers = len(analytics["repeated_blockers"])
+    repeated_risks = len(analytics["repeated_risks"])
 
     repeated_points = (
         (5 if repeated_blockers > 0 else 0)
         + (5 if repeated_risks > 0 else 0)
     )
 
+    # Only include indicators supported by complete data.
+    available_points = (
+        (20 if blocker_status_available else 0)
+        + (15 if blocker_severity_available else 0)
+        + (15 if risk_status_available else 0)
+        + (10 if risk_severity_available else 0)
+        + 25
+        + 5
+        + 10
+    )
+
     evidence = {
-        "open_blockers": blocker_count,
-        "high_severity_open_blockers": len(high_blockers),
-        "open_risks": risk_count,
-        "high_severity_open_risks": len(high_risks),
+        "open_blockers": (
+            blocker_count if blocker_status_available else None
+        ),
+        "high_severity_open_blockers": (
+            len(high_blockers)
+            if blocker_severity_available
+            else None
+        ),
+        "open_risks": (
+            risk_count if risk_status_available else None
+        ),
+        "high_severity_open_risks": (
+            len(high_risks)
+            if risk_severity_available
+            else None
+        ),
+        "blocker_status_available": blocker_status_available,
+        "risk_status_available": risk_status_available,
+        "blocker_severity_available": blocker_severity_available,
+        "risk_severity_available": risk_severity_available,
+        "unclassified_blocker_statuses": unclassified_blocker_statuses,
+        "unclassified_risk_statuses": unclassified_risk_statuses,
+        "unclassified_blocker_severities": unclassified_blocker_severities,
+        "unclassified_risk_severities": unclassified_risk_severities,
         "overdue_actions": overdue_count,
         "unassigned_actions": unassigned_count,
         "repeated_blockers": repeated_blockers,
         "repeated_risks": repeated_risks,
     }
 
-    return build_dimension(
-        points=(
-            blocker_points
-            + high_blocker_points
-            + risk_points
-            + high_risk_points
-            + overdue_points
-            + unassigned_points
-            + repeated_points
-        ),
-        available_points=100,
-        evidence=evidence,
+    points = (
+        (blocker_points if blocker_status_available else 0)
+        + (high_blocker_points if blocker_severity_available else 0)
+        + (risk_points if risk_status_available else 0)
+        + (high_risk_points if risk_severity_available else 0)
+        + overdue_points
+        + unassigned_points
+        + repeated_points
     )
 
+    return build_dimension(
+        points=points,
+        available_points=available_points,
+        evidence=evidence,
+    )
 
 # ---------------------------------------------------------
 # 4. Planning Risk
 # ---------------------------------------------------------
 
+
 def calculate_planning_risk(
     planning_data: dict,
     today: date,
 ) -> dict:
+
+    if not isinstance(planning_data, dict):
+        return build_dimension(0, 0, {
+            "message": "Planning analytics must be a valid dictionary."
+        })
 
     sprints = planning_data.get("sprints")
     warnings = planning_data.get("date_consistency_warnings")
@@ -630,15 +968,64 @@ def calculate_planning_risk(
             "message": "No sprint schedule data available for planning risk assessment."
         })
 
-    # Count each distinct overlapping sprint pair once.
+    # Validate sprint records and identifiers.
+    sprint_ids = set()
+
+    for sprint in sprints:
+        if not isinstance(sprint, dict):
+            return build_dimension(0, 0, {
+                "message": "Malformed sprint record."
+            })
+
+        sprint_id = sprint.get("id")
+        sprint_status = sprint.get("status")
+
+        if (
+            type(sprint_id) is not int
+            or sprint_id <= 0
+            or sprint_id in sprint_ids
+            or not isinstance(sprint_status, str)
+            or not sprint_status.strip()
+        ):
+            return build_dimension(0, 0, {
+                "message": "Invalid sprint identifier or status."
+            })
+
+        sprint_ids.add(sprint_id)
+
+    # Validate warning records and overlap references.
     overlap_pairs = set()
 
     for warning in warnings:
-        if normalize(warning.get("type")) == "overlapping sprints":
-            ids = warning.get("sprint_ids", [])
+        if not isinstance(warning, dict):
+            return build_dimension(0, 0, {
+                "message": "Malformed planning warning record."
+            })
 
-            if len(ids) == 2:
-                overlap_pairs.add(tuple(sorted(ids)))
+        warning_type = warning.get("type")
+
+        if not isinstance(warning_type, str) or not warning_type.strip():
+            return build_dimension(0, 0, {
+                "message": "Invalid planning warning type."
+            })
+
+        if normalize(warning_type) == "overlapping sprints":
+            ids = warning.get("sprint_ids")
+
+            if (
+                not isinstance(ids, list)
+                or len(ids) != 2
+                or type(ids[0]) is not int
+                or type(ids[1]) is not int
+                or ids[0] == ids[1]
+                or ids[0] not in sprint_ids
+                or ids[1] not in sprint_ids
+            ):
+                return build_dimension(0, 0, {
+                    "message": "Invalid sprint identifiers in overlap warning."
+                })
+
+            overlap_pairs.add(tuple(sorted(ids)))
 
     overlap_count = len(overlap_pairs)
 
@@ -649,18 +1036,36 @@ def calculate_planning_risk(
     else:
         overlap_points = 35
 
-    # Only expired planned sprints count here.
-    expired_planned = [
-        sprint
-        for sprint in sprints
-        if (
-            normalize(sprint.get("status")) == "planned"
-            and as_date(sprint.get("end_date")) is not None
-            and as_date(sprint.get("end_date")) < today
-        )
-    ]
+    # Safely parse sprint dates.
+    parsed_sprints = []
 
-    expired_count = len(expired_planned)
+    for sprint in sprints:
+        try:
+            start_date = as_date(sprint.get("start_date"))
+        except (TypeError, ValueError, OverflowError):
+            start_date = None
+
+        try:
+            end_date = as_date(sprint.get("end_date"))
+        except (TypeError, ValueError, OverflowError):
+            end_date = None
+
+        parsed_sprints.append({
+            "status": normalize(sprint.get("status")),
+            "start_date": start_date,
+            "end_date": end_date,
+        })
+
+    # Only expired planned sprints count here.
+    expired_count = sum(
+        1
+        for sprint in parsed_sprints
+        if (
+            sprint["status"] == "planned"
+            and sprint["end_date"] is not None
+            and sprint["end_date"] < today
+        )
+    )
 
     if expired_count == 0:
         expired_points = 0
@@ -671,12 +1076,11 @@ def calculate_planning_risk(
 
     invalid_count = sum(
         1
-        for sprint in sprints
+        for sprint in parsed_sprints
         if (
-            as_date(sprint.get("start_date")) is not None
-            and as_date(sprint.get("end_date")) is not None
-            and as_date(sprint.get("start_date"))
-            > as_date(sprint.get("end_date"))
+            sprint["start_date"] is not None
+            and sprint["end_date"] is not None
+            and sprint["start_date"] > sprint["end_date"]
         )
     )
 
@@ -689,10 +1093,10 @@ def calculate_planning_risk(
 
     missing_count = sum(
         1
-        for sprint in sprints
+        for sprint in parsed_sprints
         if (
-            as_date(sprint.get("start_date")) is None
-            or as_date(sprint.get("end_date")) is None
+            sprint["start_date"] is None
+            or sprint["end_date"] is None
         )
     )
 
@@ -721,16 +1125,22 @@ def calculate_planning_risk(
         evidence=evidence,
     )
 
-
 # ---------------------------------------------------------
 # 5. GitHub Activity Risk
 # ---------------------------------------------------------
+
+
 
 
 def calculate_github_activity_risk(
     github_data: dict,
     today: date,
 ) -> dict:
+
+    if not isinstance(github_data, dict):
+        return build_dimension(0, 0, {
+            "message": "GitHub analytics must be a valid dictionary."
+        })
 
     repositories = github_data.get("repositories")
 
@@ -743,17 +1153,13 @@ def calculate_github_activity_risk(
             "message": "No valid connected repository data available."
         })
 
-    # Check whether commit and PR data are explicitly available
-    # for every connected repository.
-    commit_data_available = all(
+    # ---------------------------------------------------------
+    # Validate commit data
+    # ---------------------------------------------------------
+
+    commit_lists_available = all(
         "commits" in repository
         and isinstance(repository["commits"], list)
-        for repository in repositories
-    )
-
-    pull_requests_data_available = all(
-        "pull_requests" in repository
-        and isinstance(repository["pull_requests"], list)
         for repository in repositories
     )
 
@@ -762,38 +1168,56 @@ def calculate_github_activity_risk(
         for repository in repositories
         if isinstance(repository.get("commits"), list)
         for commit in repository["commits"]
-        if isinstance(commit, dict)
     ]
 
-    pull_requests = [
-        pr
-        for repository in repositories
-        if isinstance(repository.get("pull_requests"), list)
-        for pr in repository["pull_requests"]
-        if isinstance(pr, dict)
-    ]
+    malformed_commit_count = sum(
+        1 for commit in commits
+        if not isinstance(commit, dict)
+    )
 
-    commit_dates = [
-        as_date(commit.get("committed_at"))
-        for commit in commits
-    ]
+    invalid_commit_timestamp_count = 0
+    commit_dates = []
+
+    for commit in commits:
+        if not isinstance(commit, dict):
+            continue
+
+        try:
+            parsed_date = as_date(commit.get("committed_at"))
+        except (TypeError, ValueError, OverflowError):
+            parsed_date = None
+
+        if parsed_date is None:
+            invalid_commit_timestamp_count += 1
+        else:
+            commit_dates.append(parsed_date)
+
+    commit_records_valid = (
+        malformed_commit_count == 0
+        and invalid_commit_timestamp_count == 0
+    )
+
+    commit_data_available = (
+        commit_lists_available
+        and commit_records_valid
+    )
 
     future_commit_dates = [
         value for value in commit_dates
-        if value is not None and value > today
+        if value > today
     ]
 
     valid_commit_dates = [
         value for value in commit_dates
-        if value is not None and value <= today
+        if value <= today
     ]
 
-    # Commit inactivity: maximum 50
     commit_points = 0
     inactivity_days = None
 
     commit_indicator_available = (
-        commit_data_available and bool(valid_commit_dates)
+        commit_data_available
+        and bool(valid_commit_dates)
     )
 
     if commit_indicator_available:
@@ -809,17 +1233,86 @@ def calculate_github_activity_risk(
         elif inactivity_days > 7:
             commit_points = 10
 
-    # Stale open PRs: maximum 30
+    # ---------------------------------------------------------
+    # Validate pull-request data
+    # ---------------------------------------------------------
+
+    pull_request_lists_available = all(
+        "pull_requests" in repository
+        and isinstance(repository["pull_requests"], list)
+        for repository in repositories
+    )
+
+    pull_requests = [
+        pr
+        for repository in repositories
+        if isinstance(repository.get("pull_requests"), list)
+        for pr in repository["pull_requests"]
+    ]
+
+    malformed_pr_count = 0
+    invalid_pr_state_count = 0
+    invalid_pr_update_date_count = 0
+    future_pr_update_date_count = 0
+    invalid_pr_merge_status_count = 0
+
+    valid_pull_requests = []
+
+    for pr in pull_requests:
+        if not isinstance(pr, dict):
+            malformed_pr_count += 1
+            continue
+
+        state = normalize(pr.get("state"))
+
+        if state not in {"open", "closed"}:
+            invalid_pr_state_count += 1
+            continue
+
+        if state == "open":
+            try:
+                updated_date = as_date(pr.get("updated_at"))
+            except (TypeError, ValueError, OverflowError):
+                updated_date = None
+
+            if updated_date is None:
+                invalid_pr_update_date_count += 1
+                continue
+
+            if updated_date > today:
+                future_pr_update_date_count += 1
+                continue
+
+        if state == "closed" and type(pr.get("merged")) is not bool:
+            invalid_pr_merge_status_count += 1
+            continue
+
+        valid_pull_requests.append(pr)
+
+    pull_request_records_valid = (
+        malformed_pr_count == 0
+        and invalid_pr_state_count == 0
+        and invalid_pr_update_date_count == 0
+        and future_pr_update_date_count == 0
+        and invalid_pr_merge_status_count == 0
+    )
+
+    pull_requests_data_available = (
+        pull_request_lists_available
+        and pull_request_records_valid
+    )
+
+    # ---------------------------------------------------------
+    # Stale open PRs: maximum 30.
+    # ---------------------------------------------------------
+
     stale_prs = []
 
     if pull_requests_data_available:
-        for pr in pull_requests:
-            if normalize(pr.get("state")) != "open":
-                continue
+        for pr in valid_pull_requests:
+            if normalize(pr["state"]) == "open":
+                updated_date = as_date(pr["updated_at"])
 
-            updated_date = as_date(pr.get("updated_at"))
-
-            if updated_date is not None:
                 if (today - updated_date).days > 14:
                     stale_prs.append(pr)
 
@@ -834,13 +1327,16 @@ def calculate_github_activity_risk(
     else:
         stale_points = 30
 
-    # Unmerged closed PRs: maximum 20
+    # ---------------------------------------------------------
+    # Unmerged closed PRs: maximum 20.
+    # ---------------------------------------------------------
+
     unmerged_closed = [
         pr
-        for pr in pull_requests
+        for pr in valid_pull_requests
         if (
-            normalize(pr.get("state")) == "closed"
-            and not pr.get("merged", False)
+            normalize(pr["state"]) == "closed"
+            and pr["merged"] is False
         )
     ] if pull_requests_data_available else []
 
@@ -853,7 +1349,10 @@ def calculate_github_activity_risk(
     else:
         unmerged_points = 20
 
-    # Normalize only against indicators with sufficient data.
+    # ---------------------------------------------------------
+    # Normalize against available indicators only.
+    # ---------------------------------------------------------
+
     available_points = (
         (50 if commit_indicator_available else 0)
         + (50 if pull_requests_data_available else 0)
@@ -864,15 +1363,26 @@ def calculate_github_activity_risk(
         "recorded_commit_count": len(commits),
         "commit_data_available": commit_data_available,
         "commit_indicator_available": commit_indicator_available,
+        "malformed_commit_count": malformed_commit_count,
+        "invalid_commit_timestamp_count": invalid_commit_timestamp_count,
         "pull_requests_data_available": pull_requests_data_available,
+        "malformed_pull_request_count": malformed_pr_count,
+        "invalid_pull_request_state_count": invalid_pr_state_count,
+        "invalid_pull_request_update_date_count": invalid_pr_update_date_count,
+        "future_pull_request_update_date_count": future_pr_update_date_count,
+        "invalid_pull_request_merge_status_count": invalid_pr_merge_status_count,
         "future_dated_commit_count": len(future_commit_dates),
         "latest_recorded_commit": (
             max(valid_commit_dates).isoformat()
             if valid_commit_dates else None
         ),
         "commit_inactivity_days": inactivity_days,
-        "stale_open_pull_requests": stale_count,
-        "unmerged_closed_pull_requests": unmerged_count,
+        "stale_open_pull_requests": (
+            stale_count if pull_requests_data_available else None
+        ),
+        "unmerged_closed_pull_requests": (
+            unmerged_count if pull_requests_data_available else None
+        ),
     }
 
     return build_dimension(
@@ -889,7 +1399,6 @@ def calculate_github_activity_risk(
 # Overall Risk Assessment
 # ---------------------------------------------------------
 
-
 def calculate_overall_risk(
     bug_data: dict,
     meeting_data: dict,
@@ -901,7 +1410,7 @@ def calculate_overall_risk(
     Calculate deterministic engineering risk scores.
 
     Missing dimensions are excluded from the weighted score.
-    Data coverage is reported separately.
+    Dimension coverage and indicator coverage are reported separately.
     """
 
     assessment_date = today or date.today()
@@ -925,12 +1434,22 @@ def calculate_overall_risk(
 
     weighted_total = 0
     available_weight = 0
+    weighted_indicator_coverage = 0
+
+    total_weight = sum(DIMENSION_WEIGHTS.values())
 
     for name, result in dimensions.items():
+        weight = DIMENSION_WEIGHTS[name]
+
+        available_points = result.get("available_points", 0)
+
         if result["available"]:
-            weight = DIMENSION_WEIGHTS[name]
             weighted_total += result["score"] * weight
             available_weight += weight
+
+        weighted_indicator_coverage += (
+            weight * (available_points / 100)
+        )
 
     if available_weight == 0:
         overall_score = None
@@ -941,17 +1460,25 @@ def calculate_overall_risk(
         )
         risk_level = classify_risk(overall_score)
 
-    coverage = round(
-        (available_weight / sum(DIMENSION_WEIGHTS.values()))
-        * 100
+    # Coverage by available dimensions.
+    dimension_coverage = round(
+        (available_weight / total_weight) * 100
+    )
+
+    # Coverage by individually assessable indicators.
+    indicator_coverage = round(
+        (weighted_indicator_coverage / total_weight) * 100
     )
 
     return {
         "assessment_date": assessment_date.isoformat(),
         "overall_score": overall_score,
         "risk_level": risk_level,
-        "data_coverage": coverage,
+        "data_coverage": dimension_coverage,
+        "dimension_coverage": dimension_coverage,
+        "indicator_coverage": indicator_coverage,
         "available_weight": available_weight,
         "dimension_scores": dimensions,
     }
+
 

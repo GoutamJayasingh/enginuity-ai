@@ -15,6 +15,14 @@ from app.services.risk_scoring_service import (
     calculate_github_activity_risk,
 )
 
+import app.services.risk_scoring_service as risk_service
+
+from app.services.risk_scoring_service import (
+    calculate_overall_risk,
+    calculate_bug_risk,
+    build_dimension,
+)
+
 def test_risk_assessment_against_project_sample():
 
     planning_data = {
@@ -141,11 +149,11 @@ def test_risk_assessment_against_project_sample():
 
     assert result["dimension_scores"]["sprint"]["score"] == 60
     assert result["dimension_scores"]["bug"]["score"] == 0
-    assert result["dimension_scores"]["meeting"]["score"] == 70
+    assert result["dimension_scores"]["meeting"]["score"] == 67
     assert result["dimension_scores"]["planning"]["score"] == 35
     assert result["dimension_scores"]["github_activity"]["score"] == 50
 
-    assert result["overall_score"] == 41
+    assert result["overall_score"] == 40
     assert result["risk_level"] == "Moderate"
     assert result["data_coverage"] == 100
 
@@ -584,3 +592,596 @@ def test_meeting_risk_with_missing_nested_risk_data():
 
     assert result["available"] is False
     assert result["score"] is None
+
+
+def test_sprint_risk_with_unfinished_issues_exceeding_total():
+    planning_data = {
+        "sprints": [
+            {
+                "id": 1,
+                "name": "Sprint 1",
+                "status": "Active",
+                "start_date": "2026-12-01",
+                "end_date": "2027-01-01",
+                "total_issues": 1,
+            }
+        ],
+        "unfinished_issues": [
+            {"sprint_id": 1, "priority": "Low"},
+            {"sprint_id": 1, "priority": "Low"},
+        ],
+    }
+
+    result = calculate_sprint_risk(
+        planning_data=planning_data,
+        today=date(2026, 12, 14),
+    )
+
+    assert result["available"] is True
+    assert result["available_points"] == 80
+    assert result["evidence"]["concentration_assessable"] is False
+    assert result["evidence"]["issue_count_consistent"] is False
+
+
+def test_sprint_risk_with_malformed_sprint_record():
+    planning_data = {
+        "sprints": [
+            None
+        ],
+        "unfinished_issues": [],
+    }
+
+    result = calculate_sprint_risk(
+        planning_data=planning_data,
+        today=date(2026, 12, 14),
+    )
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+
+def test_planning_risk_with_malformed_warning():
+    planning_data = {
+        "sprints": [
+            {
+                "id": 1,
+                "name": "Sprint 1",
+                "status": "Planned",
+                "start_date": "2026-12-01",
+                "end_date": "2026-12-14",
+            }
+        ],
+        "date_consistency_warnings": [
+            None
+        ],
+    }
+
+    result = calculate_planning_risk(
+        planning_data=planning_data,
+        today=date(2026, 12, 14),
+    )
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+
+def test_planning_risk_with_invalid_overlap_sprint_ids():
+    planning_data = {
+        "sprints": [
+            {
+                "id": 1,
+                "name": "Sprint 1",
+                "status": "Planned",
+                "start_date": "2026-12-01",
+                "end_date": "2026-12-14",
+            },
+            {
+                "id": 2,
+                "name": "Sprint 2",
+                "status": "Planned",
+                "start_date": "2026-12-10",
+                "end_date": "2026-12-20",
+            },
+        ],
+        "date_consistency_warnings": [
+            {
+                "type": "overlapping_sprints",
+                "sprint_ids": [1, 999],
+            }
+        ],
+    }
+
+    result = calculate_planning_risk(
+        planning_data=planning_data,
+        today=date(2026, 12, 14),
+    )
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+def test_sprint_risk_with_missing_unfinished_issue_priority():
+    planning_data = {
+        "sprints": [
+            {
+                "id": 1,
+                "name": "Sprint 1",
+                "status": "Active",
+                "start_date": "2026-12-01",
+                "end_date": "2027-01-01",
+                "total_issues": 2,
+            }
+        ],
+        "unfinished_issues": [
+            {"sprint_id": 1, "status": "Open"}
+        ],
+    }
+
+    result = calculate_sprint_risk(
+        planning_data=planning_data,
+        today=date(2026, 12, 14),
+    )
+
+    assert result["available"] is True
+    assert result["evidence"]["priority_indicator_available"] is False
+    assert result["available_points"] == 80
+
+
+def test_sprint_risk_with_unknown_unfinished_issue_priority():
+    planning_data = {
+        "sprints": [
+            {
+                "id": 1,
+                "name": "Sprint 1",
+                "status": "Active",
+                "start_date": "2026-12-01",
+                "end_date": "2027-01-01",
+                "total_issues": 2,
+            }
+        ],
+        "unfinished_issues": [
+            {
+                "sprint_id": 1,
+                "priority": "Urgent",
+                "status": "Open",
+            }
+        ],
+    }
+
+    result = calculate_sprint_risk(
+        planning_data=planning_data,
+        today=date(2026, 12, 14),
+    )
+
+    assert result["available"] is True
+    assert result["evidence"]["priority_indicator_available"] is False
+    assert result["available_points"] == 80
+
+
+def test_bug_risk_with_unknown_bug_status():
+    result = calculate_bug_risk({
+        "total_project_issues": 2,
+        "total_bugs": 1,
+        "bugs": [
+            {
+                "issue_type": "Bug",
+                "priority": "High",
+                "status": "Blocked",
+            }
+        ],
+    })
+
+    assert result["available"] is True
+    assert result["available_points"] == 20
+    assert result["evidence"]["status_indicator_available"] is False
+    assert result["evidence"]["unclassified_status_count"] == 1
+    assert result["evidence"]["open_bugs"] is None
+
+
+def test_bug_risk_with_missing_bug_status():
+    result = calculate_bug_risk({
+        "total_project_issues": 2,
+        "total_bugs": 1,
+        "bugs": [
+            {
+                "issue_type": "Bug",
+                "priority": "Critical",
+            }
+        ],
+    })
+
+    assert result["available"] is True
+    assert result["available_points"] == 20
+    assert result["evidence"]["status_indicator_available"] is False
+    assert result["evidence"]["unclassified_status_count"] == 1
+    assert result["evidence"]["critical_open_bugs"] is None
+
+
+def test_meeting_risk_with_unknown_blocker_status():
+    data = {
+        "analytics": {
+            "blocker_status_distribution": {"Blocked": 1},
+            "blocker_severity_distribution": {"High": 1},
+            "risk_status_distribution": {},
+            "risk_severity_distribution": {},
+            "overdue_action_items": [],
+            "unassigned_action_items": [],
+            "repeated_blockers": [],
+            "repeated_risks": [],
+        },
+        "meetings": [
+            {
+                "blockers": [{"status": "Blocked", "severity": "High"}],
+                "risks": [],
+            }
+        ],
+    }
+
+    result = calculate_meeting_risk(data)
+
+    assert result["evidence"]["blocker_status_available"] is False
+    assert result["evidence"]["open_blockers"] is None
+    assert result["evidence"]["high_severity_open_blockers"] is None
+
+
+def test_meeting_risk_with_missing_risk_status():
+    data = {
+        "analytics": {
+            "blocker_status_distribution": {},
+            "blocker_severity_distribution": {},
+            "risk_status_distribution": {},
+            "risk_severity_distribution": {},
+            "overdue_action_items": [],
+            "unassigned_action_items": [],
+            "repeated_blockers": [],
+            "repeated_risks": [],
+        },
+        "meetings": [
+            {
+                "blockers": [],
+                "risks": [{"severity": "High"}],
+            }
+        ],
+    }
+
+    result = calculate_meeting_risk(data)
+
+    assert result["evidence"]["risk_status_available"] is False
+    assert result["evidence"]["open_risks"] is None
+    assert result["evidence"]["high_severity_open_risks"] is None
+
+
+def test_meeting_risk_with_unknown_blocker_severity():
+    data = {
+        "analytics": {
+            "blocker_status_distribution": {"Open": 1},
+            "blocker_severity_distribution": {"Urgent": 1},
+            "risk_status_distribution": {},
+            "risk_severity_distribution": {},
+            "overdue_action_items": [],
+            "unassigned_action_items": [],
+            "repeated_blockers": [],
+            "repeated_risks": [],
+        },
+        "meetings": [
+            {
+                "blockers": [{"status": "Open", "severity": "Urgent"}],
+                "risks": [],
+            }
+        ],
+    }
+
+    result = calculate_meeting_risk(data)
+
+    assert result["evidence"]["blocker_status_available"] is True
+    assert result["evidence"]["open_blockers"] == 1
+    assert result["evidence"]["blocker_severity_available"] is False
+    assert result["evidence"]["high_severity_open_blockers"] is None
+
+
+def test_meeting_risk_with_missing_risk_severity():
+    data = {
+        "analytics": {
+            "blocker_status_distribution": {},
+            "blocker_severity_distribution": {},
+            "risk_status_distribution": {"Open": 1},
+            "risk_severity_distribution": {},
+            "overdue_action_items": [],
+            "unassigned_action_items": [],
+            "repeated_blockers": [],
+            "repeated_risks": [],
+        },
+        "meetings": [
+            {
+                "blockers": [],
+                "risks": [{"status": "Open"}],
+            }
+        ],
+    }
+
+    result = calculate_meeting_risk(data)
+
+    assert result["evidence"]["risk_status_available"] is True
+    assert result["evidence"]["open_risks"] == 1
+    assert result["evidence"]["risk_severity_available"] is False
+    assert result["evidence"]["high_severity_open_risks"] is None
+
+
+def test_github_risk_with_malformed_commit_record():
+    data = {
+        "repositories": [
+            {
+                "commits": [None],
+                "pull_requests": [],
+            }
+        ]
+    }
+
+    result = calculate_github_activity_risk(
+        data,
+        date(2026, 12, 14),
+    )
+
+    assert result["available"] is True
+    assert result["evidence"]["commit_data_available"] is False
+    assert result["evidence"]["commit_indicator_available"] is False
+    assert result["evidence"]["malformed_commit_count"] == 1
+    assert result["evidence"]["pull_requests_data_available"] is True
+
+
+def test_github_risk_with_invalid_commit_timestamp():
+    data = {
+        "repositories": [
+            {
+                "commits": [
+                    {"committed_at": "not-a-valid-date"}
+                ],
+                "pull_requests": [],
+            }
+        ]
+    }
+
+    result = calculate_github_activity_risk(
+        data,
+        date(2026, 12, 14),
+    )
+
+    assert result["available"] is True
+    assert result["evidence"]["commit_data_available"] is False
+    assert result["evidence"]["invalid_commit_timestamp_count"] == 1
+    assert result["evidence"]["commit_inactivity_days"] is None
+
+
+def test_github_risk_with_malformed_pull_request_record():
+    data = {
+        "repositories": [
+            {
+                "commits": [
+                    {"committed_at": "2026-12-14"}
+                ],
+                "pull_requests": [None],
+            }
+        ]
+    }
+
+    result = calculate_github_activity_risk(
+        data,
+        date(2026, 12, 14),
+    )
+
+    assert result["available"] is True
+    assert result["evidence"]["commit_indicator_available"] is True
+    assert result["evidence"]["pull_requests_data_available"] is False
+    assert result["evidence"]["malformed_pull_request_count"] == 1
+    assert result["evidence"]["stale_open_pull_requests"] is None
+
+
+def test_github_risk_with_missing_closed_pr_merge_status():
+    data = {
+        "repositories": [
+            {
+                "commits": [
+                    {"committed_at": "2026-12-14"}
+                ],
+                "pull_requests": [
+                    {
+                        "state": "closed",
+                        "updated_at": "2026-12-14",
+                    }
+                ],
+            }
+        ]
+    }
+
+    result = calculate_github_activity_risk(
+        data,
+        date(2026, 12, 14),
+    )
+
+    assert result["available"] is True
+    assert result["evidence"]["pull_requests_data_available"] is False
+    assert result["evidence"]["invalid_pull_request_merge_status_count"] == 1
+    assert result["evidence"]["unmerged_closed_pull_requests"] is None
+
+
+def test_bug_risk_with_missing_open_bug_priority():
+    data = {
+        "total_project_issues": 1,
+        "total_bugs": 1,
+        "bugs": [
+            {
+                "status": "Open",
+            }
+        ],
+    }
+
+    result = calculate_bug_risk(data)
+
+    assert result["available"] is True
+    assert result["evidence"]["status_indicator_available"] is True
+    assert result["evidence"]["priority_indicator_available"] is False
+    assert result["evidence"]["unclassified_priority_count"] == 1
+    assert result["evidence"]["high_priority_open_bugs"] is None
+    assert result["evidence"]["critical_open_bugs"] is None
+    assert result["available_points"] == 50
+
+
+def test_bug_risk_with_unknown_open_bug_priority():
+    data = {
+        "total_project_issues": 1,
+        "total_bugs": 1,
+        "bugs": [
+            {
+                "status": "Open",
+                "priority": "Urgent",
+            }
+        ],
+    }
+
+    result = calculate_bug_risk(data)
+
+    assert result["available"] is True
+    assert result["evidence"]["priority_indicator_available"] is False
+    assert result["evidence"]["unclassified_priority_count"] == 1
+    assert result["evidence"]["high_priority_open_bugs"] is None
+    assert result["evidence"]["critical_open_bugs"] is None
+    assert result["available_points"] == 50
+
+def test_meeting_risk_counts_critical_blockers_as_high_severity():
+    data = {
+        "analytics": {
+            "blocker_status_distribution": {"open": 1},
+            "blocker_severity_distribution": {"critical": 1},
+            "risk_status_distribution": {},
+            "risk_severity_distribution": {},
+            "overdue_action_items": [],
+            "unassigned_action_items": [],
+            "repeated_blockers": [],
+            "repeated_risks": [],
+        },
+        "meetings": [
+            {
+                "blockers": [
+                    {"status": "open", "severity": "critical"}
+                ],
+                "risks": [],
+            }
+        ],
+    }
+
+    result = calculate_meeting_risk(data)
+
+    assert result["evidence"]["open_blockers"] == 1
+    assert result["evidence"]["high_severity_open_blockers"] == 1
+
+
+def test_meeting_risk_counts_critical_risks_as_high_severity():
+    data = {
+        "analytics": {
+            "blocker_status_distribution": {},
+            "blocker_severity_distribution": {},
+            "risk_status_distribution": {"open": 1},
+            "risk_severity_distribution": {"critical": 1},
+            "overdue_action_items": [],
+            "unassigned_action_items": [],
+            "repeated_blockers": [],
+            "repeated_risks": [],
+        },
+        "meetings": [
+            {
+                "blockers": [],
+                "risks": [
+                    {"status": "open", "severity": "critical"}
+                ],
+            }
+        ],
+    }
+
+    result = calculate_meeting_risk(data)
+
+    assert result["evidence"]["open_risks"] == 1
+    assert result["evidence"]["high_severity_open_risks"] == 1
+
+
+def test_github_risk_with_future_dated_open_pull_request():
+    data = {
+        "repositories": [
+            {
+                "commits": [
+                    {"committed_at": "2026-12-10"}
+                ],
+                "pull_requests": [
+                    {
+                        "state": "open",
+                        "updated_at": "2026-12-20",
+                    }
+                ],
+            }
+        ]
+    }
+
+    result = calculate_github_activity_risk(
+        data,
+        date(2026, 12, 14),
+    )
+
+    assert result["available"] is True
+    assert result["evidence"]["commit_indicator_available"] is True
+    assert result["evidence"]["pull_requests_data_available"] is False
+    assert result["evidence"]["future_pull_request_update_date_count"] == 1
+    assert result["evidence"]["stale_open_pull_requests"] is None
+    assert result["evidence"]["unmerged_closed_pull_requests"] is None
+    assert result["available_points"] == 50
+
+
+def test_overall_risk_reports_partial_indicator_coverage(monkeypatch):
+    monkeypatch.setattr(
+        risk_service,
+        "calculate_sprint_risk",
+        lambda data, today: build_dimension(
+            points=30,
+            available_points=50,
+            evidence={},
+        ),
+    )
+
+    monkeypatch.setattr(
+        risk_service,
+        "calculate_bug_risk",
+        lambda data: build_dimension(
+            points=20,
+            available_points=50,
+            evidence={},
+        ),
+    )
+
+    monkeypatch.setattr(
+        risk_service,
+        "calculate_meeting_risk",
+        lambda data: build_dimension(0, 0, {}),
+    )
+
+    monkeypatch.setattr(
+        risk_service,
+        "calculate_planning_risk",
+        lambda data, today: build_dimension(0, 0, {}),
+    )
+
+    monkeypatch.setattr(
+        risk_service,
+        "calculate_github_activity_risk",
+        lambda data, today: build_dimension(0, 0, {}),
+    )
+
+    result = risk_service.calculate_overall_risk(
+        bug_data={},
+        meeting_data={},
+        planning_data={},
+        github_data={},
+        today=date(2026, 12, 14),
+    )
+
+    assert result["overall_score"] == 50
+    assert result["data_coverage"] == 50
+    assert result["dimension_coverage"] == 50
+    assert result["indicator_coverage"] == 25
+    assert result["available_weight"] == 50
