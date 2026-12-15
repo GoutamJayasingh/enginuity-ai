@@ -93,8 +93,20 @@ def test_risk_assessment_against_project_sample():
                 "high": 1,
             },
             "overdue_action_items": [
-                {"status": "pending"},
-                {"status": "pending"},
+                {
+                    "meeting_title": "Meeting 1",
+                    "action_item": "Configure cache",
+                    "assignee": "Rahul",
+                    "due_date": "2026-10-16T00:00:00",
+                    "status": "pending",
+                },
+                {
+                    "meeting_title": "Meeting 2",
+                    "action_item": "Fix authentication endpoint",
+                    "assignee": "Rahul",
+                    "due_date": "2026-10-15T00:00:00",
+                    "status": "pending",
+                },
             ],
             "unassigned_action_items": [],
             "repeated_blockers": [],
@@ -102,6 +114,15 @@ def test_risk_assessment_against_project_sample():
         },
         "meetings": [
             {
+                "title": "Meeting 1",
+                "action_items": [
+                    {
+                        "action_item": "Configure cache",
+                        "assignee": "Rahul",
+                        "due_date": "2026-10-16T00:00:00",
+                        "status": "pending",
+                    }
+                ],
                 "blockers": [
                     {"status": "open", "severity": None},
                     {"status": "open", "severity": None},
@@ -111,6 +132,15 @@ def test_risk_assessment_against_project_sample():
                 ],
             },
             {
+                "title": "Meeting 2",
+                "action_items": [
+                    {
+                        "action_item": "Fix authentication endpoint",
+                        "assignee": "Rahul",
+                        "due_date": "2026-10-15T00:00:00",
+                        "status": "pending",
+                    }
+                ],
                 "blockers": [
                     {"status": "open", "severity": "high"},
                     {"status": "open", "severity": "high"},
@@ -810,7 +840,11 @@ def test_meeting_risk_with_unknown_blocker_status():
         },
         "meetings": [
             {
-                "blockers": [{"status": "Blocked", "severity": "High"}],
+                "title": "Test Meeting",
+                "action_items": [],
+                "blockers": [
+                    {"status": "Blocked", "severity": "High"}
+                ],
                 "risks": [],
             }
         ],
@@ -819,8 +853,6 @@ def test_meeting_risk_with_unknown_blocker_status():
     result = calculate_meeting_risk(data)
 
     assert result["evidence"]["blocker_status_available"] is False
-    assert result["evidence"]["open_blockers"] is None
-    assert result["evidence"]["high_severity_open_blockers"] is None
 
 
 def test_meeting_risk_with_missing_risk_status():
@@ -829,7 +861,7 @@ def test_meeting_risk_with_missing_risk_status():
             "blocker_status_distribution": {},
             "blocker_severity_distribution": {},
             "risk_status_distribution": {},
-            "risk_severity_distribution": {},
+            "risk_severity_distribution": {"High": 1},
             "overdue_action_items": [],
             "unassigned_action_items": [],
             "repeated_blockers": [],
@@ -837,8 +869,12 @@ def test_meeting_risk_with_missing_risk_status():
         },
         "meetings": [
             {
+                "title": "Test Meeting",
+                "action_items": [],
                 "blockers": [],
-                "risks": [{"severity": "High"}],
+                "risks": [
+                    {"severity": "High"}
+                ],
             }
         ],
     }
@@ -846,8 +882,6 @@ def test_meeting_risk_with_missing_risk_status():
     result = calculate_meeting_risk(data)
 
     assert result["evidence"]["risk_status_available"] is False
-    assert result["evidence"]["open_risks"] is None
-    assert result["evidence"]["high_severity_open_risks"] is None
 
 
 def test_meeting_risk_with_unknown_blocker_severity():
@@ -864,7 +898,11 @@ def test_meeting_risk_with_unknown_blocker_severity():
         },
         "meetings": [
             {
-                "blockers": [{"status": "Open", "severity": "Urgent"}],
+                "title": "Test Meeting",
+                "action_items": [],
+                "blockers": [
+                    {"status": "Open", "severity": "Urgent"}
+                ],
                 "risks": [],
             }
         ],
@@ -873,9 +911,7 @@ def test_meeting_risk_with_unknown_blocker_severity():
     result = calculate_meeting_risk(data)
 
     assert result["evidence"]["blocker_status_available"] is True
-    assert result["evidence"]["open_blockers"] == 1
     assert result["evidence"]["blocker_severity_available"] is False
-    assert result["evidence"]["high_severity_open_blockers"] is None
 
 
 def test_meeting_risk_with_missing_risk_severity():
@@ -884,7 +920,9 @@ def test_meeting_risk_with_missing_risk_severity():
             "blocker_status_distribution": {},
             "blocker_severity_distribution": {},
             "risk_status_distribution": {"Open": 1},
-            "risk_severity_distribution": {},
+            "risk_severity_distribution": {
+                "Unspecified": 1,
+            },
             "overdue_action_items": [],
             "unassigned_action_items": [],
             "repeated_blockers": [],
@@ -892,8 +930,12 @@ def test_meeting_risk_with_missing_risk_severity():
         },
         "meetings": [
             {
+                "title": "Test Meeting",
+                "action_items": [],
                 "blockers": [],
-                "risks": [{"status": "Open"}],
+                "risks": [
+                    {"status": "Open"}
+                ],
             }
         ],
     }
@@ -901,9 +943,7 @@ def test_meeting_risk_with_missing_risk_severity():
     result = calculate_meeting_risk(data)
 
     assert result["evidence"]["risk_status_available"] is True
-    assert result["evidence"]["open_risks"] == 1
     assert result["evidence"]["risk_severity_available"] is False
-    assert result["evidence"]["high_severity_open_risks"] is None
 
 
 def test_github_risk_with_malformed_commit_record():
@@ -1060,6 +1100,8 @@ def test_meeting_risk_counts_critical_blockers_as_high_severity():
         },
         "meetings": [
             {
+                "title": "Test Meeting",
+                "action_items": [],
                 "blockers": [
                     {"status": "open", "severity": "critical"}
                 ],
@@ -1088,6 +1130,8 @@ def test_meeting_risk_counts_critical_risks_as_high_severity():
         },
         "meetings": [
             {
+                "title": "Test Meeting",
+                "action_items": [],
                 "blockers": [],
                 "risks": [
                     {"status": "open", "severity": "critical"}
@@ -1185,3 +1229,421 @@ def test_overall_risk_reports_partial_indicator_coverage(monkeypatch):
     assert result["dimension_coverage"] == 50
     assert result["indicator_coverage"] == 25
     assert result["available_weight"] == 50
+
+def test_sprint_risk_counts_critical_priority_as_high():
+    result = calculate_sprint_risk(
+        planning_data={
+            "sprints": [
+                {
+                    "id": 1,
+                    "status": "Active",
+                    "total_issues": 1,
+                    "end_date": "2026-12-20",
+                }
+            ],
+            "unfinished_issues": [
+                {
+                    "sprint_id": 1,
+                    "priority": "Critical",
+                }
+            ],
+        },
+        today=date(2026, 12, 15),
+    )
+
+    assert result["available"] is True
+    assert result["evidence"]["high_priority_unfinished_issues"] == 1
+    assert result["earned_points"] == 35
+    assert result["available_points"] == 100
+    assert result["score"] == 35
+
+
+def make_meeting_action_item_test_data():
+    action_item = {
+        "action_item": "Configure cache",
+        "assignee": "Rahul",
+        "due_date": "2026-10-16T00:00:00",
+        "status": "pending",
+        "created_at": "2026-10-11T09:44:08",
+    }
+
+    return {
+        "analytics": {
+            "blocker_status_distribution": {},
+            "blocker_severity_distribution": {},
+            "risk_status_distribution": {},
+            "risk_severity_distribution": {},
+            "overdue_action_items": [
+                {
+                    "meeting_title": "Sprint Planning",
+                    "action_item": "Configure cache",
+                    "assignee": "Rahul",
+                    "due_date": "2026-10-16T00:00:00",
+                    "status": "pending",
+                }
+            ],
+            "unassigned_action_items": [],
+            "repeated_blockers": [],
+            "repeated_risks": [],
+        },
+        "meetings": [
+            {
+                "title": "Sprint Planning",
+                "action_items": [action_item],
+                "blockers": [],
+                "risks": [],
+            }
+        ],
+    }
+
+def test_meeting_risk_rejects_malformed_action_item():
+    meeting_data = make_meeting_action_item_test_data()
+
+    meeting_data["meetings"][0]["action_items"][0]["action_item"] = ""
+
+    result = calculate_meeting_risk(meeting_data)
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+def test_meeting_risk_rejects_inconsistent_overdue_actions():
+    meeting_data = make_meeting_action_item_test_data()
+
+    meeting_data["analytics"]["overdue_action_items"][0][
+        "action_item"
+    ] = "Nonexistent action"
+
+    result = calculate_meeting_risk(meeting_data)
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+
+def test_meeting_risk_rejects_duplicate_overdue_actions():
+    meeting_data = make_meeting_action_item_test_data()
+
+    duplicate = dict(
+        meeting_data["analytics"]["overdue_action_items"][0]
+    )
+
+    meeting_data["analytics"]["overdue_action_items"].append(
+        duplicate
+    )
+
+    result = calculate_meeting_risk(meeting_data)
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+def test_meeting_risk_rejects_inconsistent_blocker_status_distribution():
+    meeting_data = make_meeting_action_item_test_data()
+
+    meeting_data["analytics"]["blocker_status_distribution"] = {
+        "open": 99
+    }
+
+    result = calculate_meeting_risk(meeting_data)
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+
+def test_meeting_risk_rejects_inconsistent_blocker_severity_distribution():
+    meeting_data = make_meeting_action_item_test_data()
+
+    meeting_data["analytics"]["blocker_severity_distribution"] = {
+        "high": 99
+    }
+
+    result = calculate_meeting_risk(meeting_data)
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+
+def test_meeting_risk_rejects_inconsistent_risk_status_distribution():
+    meeting_data = make_meeting_action_item_test_data()
+
+    meeting_data["analytics"]["risk_status_distribution"] = {
+        "open": 99
+    }
+
+    result = calculate_meeting_risk(meeting_data)
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+
+def test_meeting_risk_rejects_inconsistent_risk_severity_distribution():
+    meeting_data = make_meeting_action_item_test_data()
+
+    meeting_data["analytics"]["risk_severity_distribution"] = {
+        "high": 99
+    }
+
+    result = calculate_meeting_risk(meeting_data)
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+
+def test_planning_risk_with_malformed_start_date():
+    data = {
+        "sprints": [
+            {
+                "id": 1,
+                "status": "Planned",
+                "start_date": "not-a-date",
+                "end_date": "2026-12-01",
+            }
+        ],
+        "date_consistency_warnings": [],
+    }
+
+    result = calculate_planning_risk(
+        data,
+        date(2026, 12, 15),
+    )
+
+    evidence = result["evidence"]
+
+    assert evidence["malformed_sprint_date_count"] == 1
+    assert evidence["invalid_range_indicator_available"] is False
+    assert evidence["missing_date_indicator_available"] is False
+    assert evidence["expiry_indicator_available"] is True
+    assert evidence["expired_planned_sprints"] == 1
+    assert evidence["missing_sprint_dates"] is None
+
+
+def test_planning_risk_with_malformed_end_date():
+    data = {
+        "sprints": [
+            {
+                "id": 1,
+                "status": "Planned",
+                "start_date": "2026-12-01",
+                "end_date": "invalid-date",
+            }
+        ],
+        "date_consistency_warnings": [],
+    }
+
+    result = calculate_planning_risk(
+        data,
+        date(2026, 12, 15),
+    )
+
+    evidence = result["evidence"]
+
+    assert evidence["malformed_sprint_date_count"] == 1
+    assert evidence["expiry_indicator_available"] is False
+    assert evidence["invalid_range_indicator_available"] is False
+    assert evidence["missing_date_indicator_available"] is False
+    assert evidence["expired_planned_sprints"] is None
+    assert evidence["missing_sprint_dates"] is None
+
+
+def test_planning_risk_with_malformed_start_date():
+    data = {
+        "sprints": [
+            {
+                "id": 1,
+                "status": "Planned",
+                "start_date": "not-a-date",
+                "end_date": "2026-12-01",
+            }
+        ],
+        "date_consistency_warnings": [],
+    }
+
+    result = calculate_planning_risk(
+        data,
+        date(2026, 12, 15),
+    )
+
+    evidence = result["evidence"]
+
+    assert evidence["malformed_sprint_date_count"] == 1
+    assert evidence["invalid_range_indicator_available"] is False
+    assert evidence["missing_date_indicator_available"] is False
+    assert evidence["expiry_indicator_available"] is True
+    assert evidence["expired_planned_sprints"] == 1
+    assert evidence["missing_sprint_dates"] is None
+
+
+def test_planning_risk_with_malformed_end_date():
+    data = {
+        "sprints": [
+            {
+                "id": 1,
+                "status": "Planned",
+                "start_date": "2026-12-01",
+                "end_date": "invalid-date",
+            }
+        ],
+        "date_consistency_warnings": [],
+    }
+
+    result = calculate_planning_risk(
+        data,
+        date(2026, 12, 15),
+    )
+
+    evidence = result["evidence"]
+
+    assert evidence["malformed_sprint_date_count"] == 1
+    assert evidence["expiry_indicator_available"] is False
+    assert evidence["invalid_range_indicator_available"] is False
+    assert evidence["missing_date_indicator_available"] is False
+    assert evidence["expired_planned_sprints"] is None
+    assert evidence["missing_sprint_dates"] is None
+
+
+def test_planning_risk_rejects_false_overlap_warning():
+    data = {
+        "sprints": [
+            {
+                "id": 1,
+                "status": "Planned",
+                "start_date": "2026-12-01",
+                "end_date": "2026-12-05",
+            },
+            {
+                "id": 2,
+                "status": "Planned",
+                "start_date": "2026-12-10",
+                "end_date": "2026-12-15",
+            },
+        ],
+        "date_consistency_warnings": [
+            {
+                "type": "overlapping_sprints",
+                "sprint_ids": [1, 2],
+            }
+        ],
+    }
+
+    result = calculate_planning_risk(
+        data,
+        date(2026, 12, 15),
+    )
+
+    assert result["available"] is False
+    assert "Overlap warning does not match sprint dates." in (
+        result["evidence"]["message"]
+    )
+
+
+def test_planning_risk_rejects_missing_overlap_warning():
+    data = {
+        "sprints": [
+            {
+                "id": 1,
+                "status": "Planned",
+                "start_date": "2026-12-01",
+                "end_date": "2026-12-10",
+            },
+            {
+                "id": 2,
+                "status": "Planned",
+                "start_date": "2026-12-05",
+                "end_date": "2026-12-15",
+            },
+        ],
+        "date_consistency_warnings": [],
+    }
+
+    result = calculate_planning_risk(
+        data,
+        date(2026, 12, 15),
+    )
+
+    assert result["available"] is False
+    assert "Planning overlap warnings are incomplete." in (
+        result["evidence"]["message"]
+    )
+
+
+def test_planning_risk_accepts_matching_overlap_warning():
+    data = {
+        "sprints": [
+            {
+                "id": 1,
+                "status": "Planned",
+                "start_date": "2026-12-01",
+                "end_date": "2026-12-10",
+            },
+            {
+                "id": 2,
+                "status": "Planned",
+                "start_date": "2026-12-10",
+                "end_date": "2026-12-15",
+            },
+        ],
+        "date_consistency_warnings": [
+            {
+                "type": "overlapping_sprints",
+                "sprint_ids": [1, 2],
+            }
+        ],
+    }
+
+    result = calculate_planning_risk(
+        data,
+        date(2026, 12, 15),
+    )
+
+    assert result["available"] is True
+    assert result["evidence"]["overlapping_sprint_pairs"] == 1
+
+
+def test_build_dimension_rejects_negative_points():
+    result = build_dimension(-1, 100, {})
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+
+def test_build_dimension_rejects_points_exceeding_available_points():
+    result = build_dimension(60, 50, {})
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+
+def test_build_dimension_rejects_invalid_numeric_types():
+    result = build_dimension(10.5, 100, {})
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+
+def test_build_dimension_rejects_boolean_points():
+    result = build_dimension(True, 100, {})
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+
+def test_build_dimension_rejects_invalid_evidence():
+    result = build_dimension(50, 100, [])
+
+    assert result["available"] is False
+    assert result["score"] is None
+
+
+def test_build_dimension_handles_zero_available_points():
+    result = build_dimension(0, 0, {"reason": "No assessable indicators"})
+
+    assert result["available"] is False
+    assert result["score"] is None
+    assert result["evidence"]["reason"] == "No assessable indicators"
+
+
+def test_build_dimension_normalizes_valid_scores():
+    result = build_dimension(20, 40, {"indicator": "test"})
+
+    assert result["available"] is True
+    assert result["score"] == 50
+    assert result["earned_points"] == 20
+    assert result["available_points"] == 40

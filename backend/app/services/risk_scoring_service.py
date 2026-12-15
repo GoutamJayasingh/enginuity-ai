@@ -71,7 +71,6 @@ def classify_risk(score: int) -> str:
 
     return "Critical"
 
-
 def build_dimension(
     points: int,
     available_points: int,
@@ -82,6 +81,27 @@ def build_dimension(
 
     Missing indicators are excluded instead of being treated as zero.
     """
+
+    # Validate scoring inputs.
+    if (
+        type(points) is not int
+        or type(available_points) is not int
+        or points < 0
+        or available_points < 0
+        or points > 100
+        or available_points > 100
+        or points > available_points
+        or not isinstance(evidence, dict)
+    ):
+        return {
+            "score": None,
+            "available": False,
+            "evidence": {
+                "message": "Invalid risk dimension scoring inputs."
+            },
+        }
+
+    # No assessable indicators.
     if available_points == 0:
         return {
             "score": None,
@@ -100,7 +120,6 @@ def build_dimension(
         "available_points": available_points,
         "evidence": evidence,
     }
-
 
 def completed_status(status: Any) -> bool:
     return normalize(status) in {
@@ -237,7 +256,10 @@ def calculate_sprint_risk(
     high_priority_unfinished = sum(
         1
         for issue in active_unfinished_issues
-        if normalize(issue.get("priority")) == "high"
+        if normalize(issue.get("priority")) in {
+            "high",
+            "critical",
+        }
     )
 
     # Validate active sprint issue counts.
@@ -643,25 +665,171 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
         })
 
     # Validate nested meeting, blocker and risk records.
+        # Validate nested meeting, action-item, blocker and risk records.
     for meeting in meetings:
         if not isinstance(meeting, dict):
             return build_dimension(0, 0, {
                 "message": "Invalid meeting record."
             })
 
-        for field in ("blockers", "risks"):
-            records = meeting.get(field)
+        action_items = meeting.get("action_items")
+        blockers_data = meeting.get("blockers")
+        risks_data = meeting.get("risks")
 
+        if (
+            not isinstance(action_items, list)
+            or not all(isinstance(item, dict) for item in action_items)
+        ):
+            return build_dimension(0, 0, {
+                "message": "Invalid meeting action-item data."
+            })
+
+        if (
+            not isinstance(blockers_data, list)
+            or not all(isinstance(record, dict) for record in blockers_data)
+        ):
+            return build_dimension(0, 0, {
+                "message": "Invalid meeting blockers data."
+            })
+
+        if (
+            not isinstance(risks_data, list)
+            or not all(isinstance(record, dict) for record in risks_data)
+        ):
+            return build_dimension(0, 0, {
+                "message": "Invalid meeting risks data."
+            })
+
+        for item in action_items:
             if (
-                not isinstance(records, list)
-                or not all(
-                    isinstance(record, dict)
-                    for record in records
+                not isinstance(item.get("action_item"), str)
+                or not item["action_item"].strip()
+                or (
+                    item.get("assignee") is not None
+                    and not isinstance(item.get("assignee"), str)
+                )
+                or (
+                    item.get("status") is not None
+                    and not isinstance(item.get("status"), str)
+                )
+                or (
+                    item.get("due_date") is not None
+                    and (
+                        not isinstance(item.get("due_date"), str)
+                        or as_date(item["due_date"]) is None
+                    )
                 )
             ):
                 return build_dimension(0, 0, {
-                    "message": f"Invalid meeting {field} data."
+                    "message": "Invalid meeting action-item record."
                 })
+
+    # Validate overdue and unassigned action summaries
+    # against their original detailed records.
+    action_summary_fields = {
+        "overdue_action_items": (
+            "meeting_title",
+            "action_item",
+            "status",
+            "due_date",
+            "assignee",
+        ),
+        "unassigned_action_items": (
+            "meeting_title",
+            "action_item",
+            "status",
+            "due_date",
+        ),
+    }
+
+    for field, required_fields in action_summary_fields.items():
+        summary_records = analytics[field]
+
+        used_matches = set()
+
+        for summary in summary_records:
+            if not isinstance(summary, dict):
+                return build_dimension(0, 0, {
+                    "message": f"Invalid meeting analytics: {field}."
+                })
+
+            if any(key not in summary for key in required_fields):
+                return build_dimension(0, 0, {
+                    "message": f"Invalid meeting analytics: {field}."
+                })
+
+            if (
+                not isinstance(summary["meeting_title"], str)
+                or not summary["meeting_title"].strip()
+                or not isinstance(summary["action_item"], str)
+                or not summary["action_item"].strip()
+                or not isinstance(summary["status"], str)
+                or (
+                    summary["due_date"] is not None
+                    and (
+                        not isinstance(summary["due_date"], str)
+                        or as_date(summary["due_date"]) is None
+                    )
+                )
+            ):
+                return build_dimension(0, 0, {
+                    "message": f"Invalid meeting analytics: {field}."
+                })
+
+            if field == "overdue_action_items":
+                if (
+                    summary["assignee"] is not None
+                    and not isinstance(summary["assignee"], str)
+                ):
+                    return build_dimension(0, 0, {
+                        "message": "Invalid overdue action-item assignee."
+                    })
+
+            matching_index = None
+
+            for meeting_index, meeting in enumerate(meetings):
+                if meeting.get("title") != summary["meeting_title"]:
+                    continue
+
+                for item_index, item in enumerate(meeting["action_items"]):
+                    identity = (meeting_index, item_index)
+
+                    if identity in used_matches:
+                        continue
+
+                    if item["action_item"] != summary["action_item"]:
+                        continue
+
+                    if normalize(item.get("status")) != normalize(summary["status"]):
+                        continue
+
+                    if item.get("due_date") != summary["due_date"]:
+                        continue
+
+                    if field == "overdue_action_items":
+                        if item.get("assignee") != summary["assignee"]:
+                            continue
+
+                    else:
+                        assignee = item.get("assignee")
+
+                        if assignee and assignee.strip():
+                            continue
+
+                    matching_index = identity
+                    break
+
+                if matching_index is not None:
+                    break
+
+            if matching_index is None:
+                return build_dimension(0, 0, {
+                    "message": (
+                        f"Inconsistent meeting analytics: {field}."
+                    )
+                })
+
+            used_matches.add(matching_index)
 
     blockers = [
         blocker
@@ -700,6 +868,70 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
         )
         for risk in risks
     )
+
+        # Validate aggregate distributions against detailed records.
+    def build_expected_distribution(records, field):
+        expected = {}
+
+        for record in records:
+            value = record.get(field)
+
+            if value is None:
+                if field == "severity":
+                    normalized_value = "unspecified"
+                else:
+                    continue
+            else:
+                if not isinstance(value, str):
+                    return None
+
+                normalized_value = normalize(value)
+
+                if not normalized_value:
+                    return None
+
+            expected[normalized_value] = (
+                expected.get(normalized_value, 0) + 1
+            )
+
+        return expected
+
+    def normalize_distribution(distribution):
+        normalized = {}
+
+        for key, count in distribution.items():
+            normalized_key = normalize(key)
+
+            if not normalized_key:
+                return None
+
+            normalized[normalized_key] = (
+                normalized.get(normalized_key, 0) + count
+            )
+
+        return normalized
+
+    distribution_checks = [
+        ("blocker_status_distribution", blockers, "status"),
+        ("blocker_severity_distribution", blockers, "severity"),
+        ("risk_status_distribution", risks, "status"),
+        ("risk_severity_distribution", risks, "severity"),
+    ]
+
+    for distribution_field, records, record_field in distribution_checks:
+        expected = build_expected_distribution(records, record_field)
+
+        actual = normalize_distribution(
+            analytics[distribution_field]
+        )
+
+        if expected is None or actual is None or expected != actual:
+            return build_dimension(0, 0, {
+                "message": (
+                    "Inconsistent meeting analytics: "
+                    f"{distribution_field}."
+                )
+            })
 
     unclassified_blocker_statuses = sum(
         1
@@ -945,6 +1177,7 @@ def calculate_meeting_risk(meeting_data: dict) -> dict:
 # ---------------------------------------------------------
 
 
+
 def calculate_planning_risk(
     planning_data: dict,
     today: date,
@@ -993,7 +1226,47 @@ def calculate_planning_risk(
 
         sprint_ids.add(sprint_id)
 
-    # Validate warning records and overlap references.
+    
+    # Validate sprint date ranges before checking overlap warnings.
+    sprint_date_ranges = {}
+
+    for sprint in sprints:
+        try:
+            start_date = as_date(sprint.get("start_date"))
+        except (TypeError, ValueError, OverflowError):
+            start_date = None
+
+        try:
+            end_date = as_date(sprint.get("end_date"))
+        except (TypeError, ValueError, OverflowError):
+            end_date = None
+
+        if (
+            start_date is not None
+            and end_date is not None
+            and start_date <= end_date
+        ):
+            sprint_date_ranges[sprint["id"]] = (
+                start_date,
+                end_date,
+            )
+
+    # Calculate actual overlapping sprint pairs.
+    actual_overlap_pairs = set()
+    valid_sprint_ids = list(sprint_date_ranges)
+
+    for index, sprint_id_a in enumerate(valid_sprint_ids):
+        start_a, end_a = sprint_date_ranges[sprint_id_a]
+
+        for sprint_id_b in valid_sprint_ids[index + 1:]:
+            start_b, end_b = sprint_date_ranges[sprint_id_b]
+
+            if start_a <= end_b and start_b <= end_a:
+                actual_overlap_pairs.add(
+                    tuple(sorted((sprint_id_a, sprint_id_b)))
+                )
+
+    # Validate warning records against actual overlaps.
     overlap_pairs = set()
 
     for warning in warnings:
@@ -1025,9 +1298,23 @@ def calculate_planning_risk(
                     "message": "Invalid sprint identifiers in overlap warning."
                 })
 
-            overlap_pairs.add(tuple(sorted(ids)))
+            pair = tuple(sorted(ids))
+
+            if pair not in actual_overlap_pairs:
+                return build_dimension(0, 0, {
+                    "message": "Overlap warning does not match sprint dates."
+                })
+
+            overlap_pairs.add(pair)
+
+    # Ensure no actual overlap was omitted from the warnings.
+    if overlap_pairs != actual_overlap_pairs:
+        return build_dimension(0, 0, {
+            "message": "Planning overlap warnings are incomplete."
+        })
 
     overlap_count = len(overlap_pairs)
+
 
     if overlap_count == 0:
         overlap_points = 0
@@ -1036,34 +1323,60 @@ def calculate_planning_risk(
     else:
         overlap_points = 35
 
-    # Safely parse sprint dates.
+    # Parse dates while distinguishing missing and malformed values.
     parsed_sprints = []
+    malformed_date_count = 0
 
     for sprint in sprints:
-        try:
-            start_date = as_date(sprint.get("start_date"))
-        except (TypeError, ValueError, OverflowError):
-            start_date = None
+        parsed_dates = {}
 
-        try:
-            end_date = as_date(sprint.get("end_date"))
-        except (TypeError, ValueError, OverflowError):
-            end_date = None
+        for field in ("start_date", "end_date"):
+            raw_value = sprint.get(field)
+
+            if raw_value is None:
+                parsed_dates[field] = {
+                    "value": None,
+                    "state": "missing",
+                }
+                continue
+
+            try:
+                parsed_value = as_date(raw_value)
+            except (TypeError, ValueError, OverflowError):
+                parsed_value = None
+
+            if parsed_value is None:
+                parsed_dates[field] = {
+                    "value": None,
+                    "state": "invalid",
+                }
+                malformed_date_count += 1
+            else:
+                parsed_dates[field] = {
+                    "value": parsed_value,
+                    "state": "valid",
+                }
 
         parsed_sprints.append({
             "status": normalize(sprint.get("status")),
-            "start_date": start_date,
-            "end_date": end_date,
+            "start_date": parsed_dates["start_date"],
+            "end_date": parsed_dates["end_date"],
         })
 
-    # Only expired planned sprints count here.
+    # Expired planned sprint indicator.
+    expiry_assessable = all(
+        sprint["end_date"]["state"] == "valid"
+        for sprint in parsed_sprints
+        if sprint["status"] == "planned"
+    )
+
     expired_count = sum(
         1
         for sprint in parsed_sprints
         if (
             sprint["status"] == "planned"
-            and sprint["end_date"] is not None
-            and sprint["end_date"] < today
+            and sprint["end_date"]["state"] == "valid"
+            and sprint["end_date"]["value"] < today
         )
     )
 
@@ -1074,13 +1387,21 @@ def calculate_planning_risk(
     else:
         expired_points = 30
 
+    # Invalid date-range indicator.
+    invalid_range_assessable = all(
+        sprint["start_date"]["state"] == "valid"
+        and sprint["end_date"]["state"] == "valid"
+        for sprint in parsed_sprints
+    )
+
     invalid_count = sum(
         1
         for sprint in parsed_sprints
         if (
-            sprint["start_date"] is not None
-            and sprint["end_date"] is not None
-            and sprint["start_date"] > sprint["end_date"]
+            sprint["start_date"]["state"] == "valid"
+            and sprint["end_date"]["state"] == "valid"
+            and sprint["start_date"]["value"]
+            > sprint["end_date"]["value"]
         )
     )
 
@@ -1091,13 +1412,14 @@ def calculate_planning_risk(
     else:
         invalid_points = 20
 
+    # Missing date indicator.
+    missing_indicator_assessable = malformed_date_count == 0
+
     missing_count = sum(
         1
         for sprint in parsed_sprints
-        if (
-            sprint["start_date"] is None
-            or sprint["end_date"] is None
-        )
+        for field in ("start_date", "end_date")
+        if sprint[field]["state"] == "missing"
     )
 
     if missing_count == 0:
@@ -1107,23 +1429,45 @@ def calculate_planning_risk(
     else:
         missing_points = 15
 
+    # Calculate only from assessable indicators.
+    points = overlap_points
+    available_points = 35
+
+    if expiry_assessable:
+        points += expired_points
+        available_points += 30
+
+    if invalid_range_assessable:
+        points += invalid_points
+        available_points += 20
+
+    if missing_indicator_assessable:
+        points += missing_points
+        available_points += 15
+
     evidence = {
         "overlapping_sprint_pairs": overlap_count,
-        "expired_planned_sprints": expired_count,
-        "invalid_date_ranges": invalid_count,
-        "missing_sprint_dates": missing_count,
+        "expired_planned_sprints": (
+            expired_count if expiry_assessable else None
+        ),
+        "invalid_date_ranges": (
+            invalid_count if invalid_range_assessable else None
+        ),
+        "missing_sprint_dates": (
+            missing_count if missing_indicator_assessable else None
+        ),
+        "malformed_sprint_date_count": malformed_date_count,
+        "expiry_indicator_available": expiry_assessable,
+        "invalid_range_indicator_available": invalid_range_assessable,
+        "missing_date_indicator_available": missing_indicator_assessable,
     }
 
     return build_dimension(
-        points=(
-            overlap_points
-            + expired_points
-            + invalid_points
-            + missing_points
-        ),
-        available_points=100,
+        points=points,
+        available_points=available_points,
         evidence=evidence,
     )
+
 
 # ---------------------------------------------------------
 # 5. GitHub Activity Risk
