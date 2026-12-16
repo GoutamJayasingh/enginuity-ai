@@ -1,6 +1,6 @@
 # Enginuity AI
 
-AI Engineering Project Manager
+AI Engineering Project Managing Application
 
 ## Vision
 
